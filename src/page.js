@@ -183,9 +183,9 @@ export class Setter {
   chapter(b, next) {
     const W = frame(false).w, px = this.px, page = b.page, art = !this.leaf || this.leaves.length - this.lastArt >= 2 || /^(chapter|part|book)\s+\S/i.test(b.text) || page > this.headPage && this.since > 220; this.headPage = page; this.since = 0;
     if (art) this.close(); if (this.leaf?.y && (art || this.leaf.y > this.H * 0.55)) this.fresh(page); else if (!this.leaf) this.fresh(page);
-    const ws = this.number(words([{ t: b.text }], 10), page), txt = ws.map(w => w.p.map(p => p.t).join(''));
+    const id = this.wid, ws = this.number(words([{ t: b.text }], 10), page), txt = ws.map(w => w.p.map(p => p.t).join(''));
     this.run = this.leaf.run = b.text.replace(/^(chapter|part)\s+\S+\s*[:.—–-]*\s*/i, '') || b.text; this.leaf.head = b.text;
-    this.heads.push({ text: b.text, level: 1, page, leaf: this.leaves.length });
+    this.heads.push({ text: b.text, level: 1, page, leaf: this.leaves.length, w: id });
     const n = art && choose(this.run, this.used), A = n && ART[n], verso = this.leaves.length % 2 === 1, sky = A?.sky && verso, facing = sky || (A?.tall && verso && (next?.text?.length || 0) > 560);
     // “Chapter 4: Title” or “4. Title” gives the number its own line.
     const named = /^(chapter|part|book)$/i.test(txt[0]) && /^(\d{1,3}|[ivxlc]+|one|two|three|four|five|six|seven|eight|nine|ten)[.:—–-]*$/i.test(txt[1] || ''), bare = !named && ws.length > 1 && /^\d{1,2}[.):]?$/.test(txt[0]);
@@ -212,9 +212,9 @@ export class Setter {
     this.leaf.art = this.leaf.pic = true; this.put({ k: 'art', n, x: (W - w) / 2, w }, h); title(0, this.leaf.y + px * 1.5, W); this.leaf.y += px * 0.95;
   }
   heading(b) {
-    const W = frame(false).w, px = this.px, page = b.page, s = b.level === 2 ? px * 1.3 : b.quiet ? px : px * 1.06, f = `${b.level === 2 || b.quiet ? '700' : 'italic 700'} ${s}px ${serif}`;
+    const id = this.wid, W = frame(false).w, px = this.px, page = b.page, s = b.level === 2 ? px * 1.3 : b.quiet ? px : px * 1.06, f = `${b.level === 2 || b.quiet ? '700' : 'italic 700'} ${s}px ${serif}`;
     const lines = breakLines(splitLong(this.recast(this.number(words([{ t: b.text }], 10), page), f), W), W, measure(f, ' '), 0), hl = s * 1.18, pre = this.leaf?.y ? b.quiet ? this.lastType === 'h' ? px * 0.1 : px * 0.45 : px * 0.95 : 0;
-    this.room(pre + lines.length * hl + px * 0.3 + px * LEAD * 2.4, page); this.leaf.y += this.leaf.y ? pre : 0; if (!b.quiet) this.heads.push({ text: b.text, level: b.level, page, leaf: this.leaves.length });
+    this.room(pre + lines.length * hl + px * 0.3 + px * LEAD * 2.4, page); this.leaf.y += this.leaf.y ? pre : 0; if (!b.quiet) this.heads.push({ text: b.text, level: b.level, page, leaf: this.leaves.length, w: id });
     for (const l of lines) this.put({ k: 'line', l: { ...l, last: true }, sp: measure(f, ' '), px: s, lh: hl, align: 'left' }, hl);
     this.leaf.y += px * 0.28; this.opening = this.opening && this.lastType === 'h1'; this.lastType = 'h';
   }

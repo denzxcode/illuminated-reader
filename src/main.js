@@ -9,10 +9,11 @@ import { foil, picture, coverArt } from './art.js';
 import { store, idOf, prefs, savePrefs } from './store.js';
 import { tools } from './tools.js';
 import { shelf } from './shelf.js';
+import { viewer } from './viewer.js';
 
 const $ = id => document.getElementById(id);
 const wait = ms => new Promise(r => setTimeout(r, ms));
-let stage, book, hands, books, doc = null, spread = -1, side = 0, mode = 'book', theme = prefs.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'), queue = Promise.resolve(), pending = 0, loadId = 0, loading = false;
+let stage, book, hands, books, look, doc = null, spread = -1, side = 0, mode = 'book', theme = prefs.theme || (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'), queue = Promise.resolve(), pending = 0, loadId = 0, loading = false;
 document.documentElement.dataset.theme = theme;
 // Runs one thing at a time, after any page turns already asked for.
 let changing = 0; const inTurn = f => { changing++; return queue = queue.then(f).catch(e => console.error(e)).finally(() => changing--); };
@@ -176,13 +177,24 @@ function save() { clearTimeout(saving); saving = setTimeout(flush, 500); }
 function remember() { if (!doc || loading || spread < 0) return; doc.rec.place = here(); save(); hands.placed(); }
 
 /* ---------- switching view, theme and type size, keeping your place ---------- */
+let left = null; // where the book was open when the original was asked for
+// The PDF pages printed on the open spread rarely pair up as they do in the PDF,
+// so the original opens at the pair that shows most of them.
+function originalOf(p) {
+  if (spread <= 0 || stage.narrow && stage.focusTarget) return p.pg; const n = new Map(); let best = p.pg;
+  for (const l of [2 * spread - 1, 2 * spread].map(i => doc.set.leaves[i - 1])) for (let k = l?.page; k <= Math.max(l?.page, l?.pageEnd || 0); k++) if (k > 0) (n.get(Math.ceil(k / 2)) || n.set(Math.ceil(k / 2), new Set()).get(Math.ceil(k / 2))).add(k);
+  for (const pair of n.values()) if (pair.size > (n.get(Math.ceil(best / 2))?.size || 0)) best = Math.min(...pair); return best;
+}
 function setMode(m) {
   if (!doc || m === mode) return;
   inTurn(async () => {
     await still(); const p = here();
     if (m === 'book' && doc.copying && p.pg >= doc.pages.length) return notice(`Page ${p.pg} is still being set. Try again in a moment.`, true);
+    // Coming back without having gone anywhere returns to the very same page of the book.
+    const back = m === 'book' && left?.doc === doc && left.spread === spread ? left.place : m === 'original' ? { pg: originalOf(p) } : p; left = null;
     mode = m; hands.clear(); hud();
-    if (spread >= 0) { const i = indexOf({ pg: p.pg }); spread = Math.min(Math.ceil(i / 2), lastSpread()); side = spread === 0 || i % 2 === 0 ? 1 : 0; }
+    if (spread >= 0) { const i = indexOf(back); spread = Math.min(Math.ceil(i / 2), lastSpread()); side = spread === 0 || i % 2 === 0 ? 1 : 0; }
+    if (m === 'original') left = { doc, spread, place: p };
     await showStill(Math.max(0, spread)); aim(); hud(); tidy(); warm(); remember();
   });
 }
@@ -225,7 +237,7 @@ function hud() {
     const shown = single ? [side ? R : L].filter(i => i >= 0) : spread === 0 ? [0] : [L, R]; if (!shown.length) shown.push(0);
     // The book counts its own pages; the original view keeps the PDF's numbers.
     const pp = [...new Set(shown.filter(i => i > 0 && i <= bodyCount()).map(pageAt))], of = doc.src.numPages, end = shown[0] === 0 ? 'Title page' : 'End';
-    if (mode === 'original') { main = pp.length ? `${pp.join('–')} of ${of}` : end; if (pp.length) sub = 'PDF pages'; }
+    if (mode === 'original') { main = pp.length ? `${pp.join('–')} of ${of}` : end; if (pp.length) sub = `${matchMedia('(pointer: coarse)').matches ? 'Tap' : 'Click'} a ${doc.src.deck ? 'slide' : 'page'} to enlarge it`; }
     else { main = `${shown.map(i => i + 1).join('–')} of ${t}${doc.copying ? '+' : ''}`; sub = pp.length ? `PDF page ${pp.join('–')} of ${of}` : end; }
   }
   $('count').textContent = main; $('sub').textContent = sub;
@@ -241,13 +253,13 @@ const leafText = i => (doc.set.leaves[i - 1]?.items || []).map(it => it.k === 'l
 
 function bind() {
   addEventListener('keydown', e => {
-    if (e.target.closest?.('input, dialog')) return; if ((e.ctrlKey || e.metaKey) && e.key === 'f') { e.preventDefault(); return hands.panel('find'); } if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); return hands.undo(); }
+    if (e.target.closest?.('input, textarea, dialog')) return; if ((e.ctrlKey || e.metaKey) && e.key === 'f') { e.preventDefault(); return hands.panel('find'); } if ((e.ctrlKey || e.metaKey) && e.key === 'z') { e.preventDefault(); return hands.undo(); }
     if (e.ctrlKey || e.metaKey || e.altKey) return; const onBtn = e.target.closest?.('button, summary');
     if (e.key === 'ArrowRight' || e.key === 'PageDown' || (e.key === ' ' && !onBtn)) { e.preventDefault(); go(1); }
     else if (e.key === 'ArrowLeft' || e.key === 'PageUp') { e.preventDefault(); go(-1); }
     else if (e.key === 'Home') goTo(0); else if (e.key === 'End' && doc) goTo(2 * lastSpread());
     else if (e.key === 'f' || e.key === 'r') setFocus(!stage.focusTarget); else if (e.key === 'Escape') { if (!hands.escape() && stage.focusTarget) setFocus(false); }
-    else if (e.key === 'v') setMode(mode === 'book' ? 'original' : 'book'); else if (e.key === 'd') setTheme(theme === 'dark' ? 'light' : 'dark'); else if (e.key === 'g') hands.use('glass'); else if (e.key === 'c') hands.panel('contents'); else if (e.key === '/') { e.preventDefault(); hands.panel('find'); }
+    else if (e.key === 'v') setMode(mode === 'book' ? 'original' : 'book'); else if (e.key === 'd') setTheme(theme === 'dark' ? 'light' : 'dark'); else if (e.key === 'g') hands.use('glass'); else if (e.key === 'c') hands.panel('contents'); else if (e.key === 'n') { e.preventDefault(); hands.panel('notes'); } else if (e.key === 'o' && doc) look.page(Math.max(1, here().pg)); else if (e.key === '/') { e.preventDefault(); hands.panel('find'); }
   });
   $('prev').onclick = () => go(-1); $('next').onclick = () => go(1); $('focus').onclick = () => setFocus(!stage.focusTarget);
   $('open').onclick = () => $('file').click(); $('file').onchange = e => { openFile(e.target.files[0]); e.target.value = ''; };
@@ -264,12 +276,12 @@ function bind() {
 /* ---------- start ---------- */
 const app = {
   get stage() { return stage; }, get book() { return book; }, get doc() { return doc; }, get spread() { return spread; }, get side() { return side; }, get mode() { return mode; }, get theme() { return theme; }, get loading() { return loading; }, get count() { return doc ? total() : 0; },
-  ready, readyFace, go, goTo, hold, indexOf, placeAt, here, save, notice, pageAt, openFile, openShelved, load,
+  ready, readyFace, go, goTo, hold, indexOf, placeAt, here, save, notice, pageAt, openFile, openShelved, load, get look() { return look; }, get tool() { return hands.tool; },
 };
 async function start() {
   try { stage = new Stage($('view')); } catch (e) { document.body.classList.add('ready'); return notice('This reader needs WebGL, which is switched off or unavailable in this browser.', true); }
   notice('Setting out the book'); const first = sample(), drawing = end(theme); await Promise.all([loadFonts(), stage.init(theme)]);
-  book = new Book(stage.baker); hands = tools(app); books = shelf(app); book.setTheme(theme, blank(theme), await drawing); book.mateOf = f => f?.index === undefined ? null : ready.get(f.mode + f.theme + (f.index ^ 1)); stage.scene.add(book.group);
+  book = new Book(stage.baker); look = viewer(app); hands = tools(app); books = shelf(app); book.setTheme(theme, blank(theme), await drawing); book.mateOf = f => f?.index === undefined ? null : ready.get(f.mode + f.theme + (f.index ^ 1)); stage.scene.add(book.group);
   stage.update(0, 0); await stage.renderer.compileAsync(stage.scene, stage.camera);
   bind(); let last = performance.now();
   stage.renderer.setAnimationLoop(now => { const raw = now - last; last = now; const dt = Math.min(0.05, raw / 1000); hands.tick(dt); book.update(dt); stage.update(dt, book.open); stage.sunInto(book.u); stage.render(book.moving); if (raw < 200) stage.pace(raw); });

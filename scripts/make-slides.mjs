@@ -14,7 +14,7 @@ slide('The Sun', 'Pull of gravity'); at('2', 206, 251, 60, yellow, T); at('\u220
 slide('The Sun', 'Neap tides'); at('*Sun and Moon at right angles', 86, 200, 26);
 slide('The Sun', 'Neap tides'); at('*Sun and Moon at right angles', 86, 200, 26); at('*Smallest range of the month', 86, 250, 26);
 slide('The Sun', 'Spring tides'); at('*Sun and Moon in line', 86, 200, 26); at('*Largest range of the month', 86, 250, 26);
-slide('The Sun', 'Spring tides'); at('End of the lecture', 86, 200, 26);
+slide('The Sun', 'Spring tides'); at('End of the lecture', 86, 200, 26); p.drawRectangle({ x: W - 0.6, y: 0, width: 0.6, height: H, color: rgb(1, 1, 1) }); // a background that stops short
 // Modern slides: a table on its own, cards side by side, and a source line at the foot.
 const line = (x0, y0, x1, y1) => p.drawLine({ start: { x: x0, y: H - y0 }, end: { x: x1, y: H - y1 }, thickness: 1, color: grey });
 slide('The Sun', 'Tide table'); const X = [80, 260, 460, 700], Y = [180, 220, 260, 300]; for (const y of Y) line(X[0], y, X[3], y); for (const x of X) line(x, Y[0], x, Y[3]);

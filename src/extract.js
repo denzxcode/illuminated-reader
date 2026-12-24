@@ -32,11 +32,11 @@ export class Source {
         const vp1 = page.getViewport({ scale: 1 });
         const vp = page.getViewport({ scale: Math.min(width / vp1.width, 4200 / vp1.height) });
         const canvas = document.createElement('canvas');
-        canvas.width = Math.ceil(vp.width); canvas.height = Math.ceil(vp.height);
+        canvas.width = Math.max(1, Math.floor(vp.width + 0.01)); canvas.height = Math.max(1, Math.floor(vp.height + 0.01)); // never wider than the page, or its edge shows as a white line
         const gone = new Set(hide), at = []; let seen = 0;
         const operationsFilter = !gone.size ? null : (i, list) => { while (at.length <= i) at.push(list.fnArray[at.length] === OPS.showText ? seen++ : -1); return !gone.has(at[i]); };
         await page.render({ canvas, viewport: vp, operationsFilter }).promise;
-        return canvas;
+        return mend(canvas);
       })();
       this.renders.set(key, p);
       p.catch(() => this.renders.delete(key));
@@ -44,6 +44,8 @@ export class Source {
     }
     return p;
   }
+
+  forget(n, width, hide = []) { this.renders.delete(n + ':' + width + ':' + hide.join()); }
 
   // Only the words of a page, without following its drawing.
   async words(n) {
@@ -186,6 +188,20 @@ export class Source {
     }
     return out;
   }
+}
+
+// Some dark slides stop a hair short of the page's edge, which shows as a white
+// line. The colour beside it is drawn over the gap.
+function mend(c) {
+  const g = c.getContext('2d'), W = c.width, H = c.height;
+  for (const [side, far] of [[0, 0], [0, 1], [1, 0], [1, 1]]) {
+    const L = side ? H : W, S = side ? W : H, deep = Math.ceil(L * 0.004) + 2; if (deep * 4 > L) continue;
+    const d = (side ? g.getImageData(0, far ? H - deep : 0, W, deep) : g.getImageData(far ? W - deep : 0, 0, deep, H)).data, at = (k, s) => { const e = far ? deep - 1 - k : k, i = (side ? e * W + s : s * deep + e) * 4; return Math.max(d[i], d[i + 1], d[i + 2]); };
+    const spots = Array.from({ length: 24 }, (_, i) => Math.floor((i + 0.5) / 24 * S)), all = (k, f) => spots.filter(s => f(at(k, s))).length >= 22; if (!all(0, v => v > 120) || !all(deep - 1, v => v < 70)) continue;
+    let k = 1; while (k < deep - 1 && !all(k, v => v < 70)) k++; const from = far ? L - 1 - k : k, to = far ? L - k : 0;
+    if (side) g.drawImage(c, 0, from, W, 1, 0, to, W, k); else g.drawImage(c, from, 0, 1, H, to, 0, k, H);
+  }
+  return c;
 }
 
 // A ruled table: its lines give the rows and columns, and most cells hold words.
