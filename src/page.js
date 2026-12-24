@@ -113,7 +113,7 @@ export class Setter {
     if (b.type === 'p' && /^([*•·⁂#~–—-]\s*){1,5}$/.test(b.text) && b.text.length < 12) { this.room(lh * 2.6, page); this.number(words(b.runs, px), page); this.put({ k: 'pause' }, lh * 1.7); this.lastType = 'pause'; return; }
     this.gapBefore(b);
     if (b.type === 'code') {
-      const s = px * 0.62, f = `500 ${s}px Consolas, "Courier New", monospace`, x = Math.min(b.indent * s, W * 0.4);
+      const s = px * 0.62, f = `500 ${s}px Consolas, "Courier New", monospace`, x = Math.min(b.indent * s, W * 0.4); if (b.blank && this.leaf?.y) this.leaf.y += s * 0.7;
       for (const l of breakLines(splitLong(this.recast(this.number(words([{ t: b.text }], 10), page), f), W - x), W - x, measure(f, ' '), 0)) { this.room(s * 1.35, page); this.put({ k: 'line', l: { ...l, x: l.x + x, last: true }, sp: measure(f, ' '), px: s, lh: s * 1.35, align: 'left' }, s * 1.35); }
       this.lastType = 'code'; return;
     }

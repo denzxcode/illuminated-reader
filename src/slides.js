@@ -6,10 +6,11 @@ const join = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1
 const box = l => l.reduce(join), mid = r => (r.y0 + r.y1) / 2;
 const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
 const key = t => t.toLowerCase().replace(/\d+/g, '#').replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
-const LONE = /^[•◦▪●○■□◆➢➤▶►✓❖–—*·‣-]$/;
-const MARK = /^\s*(?:([•◦▪●○■□◆➢➤▶►✓❖–—*·‣]|-(?![\d-]))\s*|(\(?\d{1,2}[.)]|[a-z][.)])\s+)(?=\S)/;
+const LONE = /^[\u25A0-\u25B1\u25B4-\u25BC\u25BE-\u25FF\u2605\u2606\u2610-\u2612\u2713-\u2718\u2726-\u2767\u2794-\u27BE\u2B1B\u2B1C\u2B24\u0E4F\uF020-\uF0FF•◦▪▫●○■□◼◻◾▸◆➢➤▶►✓❖–—*·‣-]$/;
+const MARK = /^\s*(?:([\u25A0-\u25B1\u25B4-\u25BC\u25BE-\u25FF\u2605\u2606\u2610-\u2612\u2713-\u2718\u2726-\u2767\u2794-\u27BE\u2B1B\u2B1C\u2B24\u0E4F\uF020-\uF0FF•◦▪▫●○■□◼◻◾▸◆➢➤▶►✓❖–—·‣]|\*(?!\*)|-(?![\d-])|\.(?=\p{Lu}\p{Ll}))\s*|(\(?\d{1,2}[.)]|[a-z][.)])\s+)(?=\S)/u;
 const MATH = /[\u0391-\u03C9√∑∏∫∂∇∞≤≥±−×÷≈≠∝]/;
 const DEFINES = /^\p{L}[^\s=]{0,2}\s*=\s*\p{L}{3}/u; // "v = velocity", a line of its own
+const coded = s => /[;{}()<>=]/.test(s.text) && s.items.every(t => t.st.m); // a line of program code is never a header
 const longWords = t => (t.match(/\p{L}{4,}/gu) || []).length;
 const tidy = t => t.replace(/={1,}>/g, '→').replace(/-{3,}/g, '—').replace(/\s+([?!])/g, '$1').replace(/[ \t]+/g, ' ');
 
@@ -22,7 +23,7 @@ function segments(items) {
   for (const it of [...items].sort((a, b) => b.size - a.size || a.base - b.base)) {
     const small = rows.find(r => it.size < r.size * 0.76 && mid(it) > r.y0 - r.size * 0.3 && mid(it) < r.y1 + r.size * 0.25 && r.items.some(o => !o.sup && it.x0 - o.x1 > -2 && it.x0 - o.x1 < r.size * 0.4));
     if (small) { small.items.push({ ...it, of: it.of || it, sup: (small.base - it.base) / small.size || 0.01 }); continue; }
-    const row = rows.find(r => Math.abs(r.base - it.base) < Math.min(r.size, it.size) * 0.3 && it.size > r.size * 0.76);
+    const row = rows.find(r => Math.abs(r.base - it.base) < Math.min(r.size, it.size) * 0.3 && (it.size > r.size * 0.76 || LONE.test(it.str) && it.size > r.size * 0.5));
     if (row) row.items.push(it); else rows.push({ ...it, items: [it] });
   }
   const segs = [];
@@ -59,8 +60,8 @@ function paragraphs(segs) {
   for (const st of stacks) {
     const right = Math.max(...st.map(s => s.x1)); let cur = null;
     st.forEach((s, k) => {
-      const l = st[k - 1], word = s.text.split(/\s/)[0].length * s.size * 0.5;
-      const fresh = !cur || MARK.test(s.text) || DEFINES.test(s.text) || s.cells && l.cells || l.x1 + word + s.size * 0.8 < right && !/^\p{Ll}/u.test(s.text);
+      const l = st[k - 1], w0 = s.text.split(/\s/)[0], word = w0.length * s.size * 0.5, again = l && w0.length > 3 && /^\p{Lu}/u.test(w0) && l.text.startsWith(w0 + ' '); // a row like the one above it
+      const fresh = !cur || MARK.test(s.text) || DEFINES.test(s.text) || again || s.cells && l.cells || l.x1 + word + s.size * 0.8 < right && !/^\p{Ll}/u.test(s.text);
       if (fresh) out.push(cur = { lines: [s] }); else cur.lines.push(s);
     });
   }
@@ -95,6 +96,20 @@ function formulas(items) {
   return groups.filter(g => (g.some(t => MATH.test(t.str)) || over(g)) && g.reduce((n, t) => n + t.str.length, 0) > 2 && !g.some(t => items.some(o => !g.includes(o) && longWords(o.str) && Math.abs(o.base - t.base) < t.size * 0.2 && (Math.abs(o.x0 - t.x1) < t.size * 3 || Math.abs(t.x0 - o.x1) < t.size * 3))));
 }
 
+// Program code: lines in a typewriter font, kept as they were typed.
+function listings(items) {
+  const rows = [], len = l => l.reduce((n, t) => n + t.str.length, 0);
+  for (const t of [...items].sort((a, b) => a.base - b.base || a.x0 - b.x0)) { const r = rows.find(r => Math.abs(r[0].base - t.base) < t.size * 0.35); if (r) r.push(t); else rows.push([t]); }
+  const lines = [], groups = [];
+  for (const r of rows) { let l = null; for (const t of r.sort((a, b) => a.x0 - b.x0)) { const gap = l ? t.x0 - l.at(-1).x1 : 0; if (l && gap < t.size * (t.st.m && l.at(-1).st.m ? 8 : 1.5)) l.push(t); else lines.push(l = [t]); } }
+  for (const l of lines) {
+    if (len(l.filter(t => t.st.m)) < len(l) * 0.6 || !l[0].st.m) continue; const b = { ...box(l), items: l, base: l[0].base, size: median(l.map(t => t.size)) };
+    const g = groups.findLast(g => { const p = g.at(-1); return b.base - p.base < b.size * 3.2 && Math.abs(b.size - p.size) < b.size * 0.15 && b.x0 < Math.max(...g.map(q => q.x1)) && b.x1 > Math.min(...g.map(q => q.x0)) - b.size * 6; }); if (g) g.push(b); else groups.push([b]);
+  }
+  return groups.filter(g => g.length > 1 || len(g[0].items) > 9 && /[;{}()<>=]/.test(g[0].items.map(t => t.str).join('')));
+}
+const typed = (g, page) => { const x = Math.min(...g.map(l => l.x0)), lead = median(g.slice(1).map((l, i) => l.base - g[i].base)); return g.map((l, i) => { const text = l.items.map((t, k) => (k ? ' '.repeat(Math.max(0, Math.round((t.x0 - l.items[k - 1].x1) / (l.size * 0.6)))) : '') + t.str).join(''); return { type: 'code', page, text, runs: [{ t: text, i: false, b: false }], size: l.size, indent: (l.x0 - x) / (l.size * 0.6), blank: i > 0 && l.base - g[i - 1].base > lead * 1.6 }; }); };
+
 // Reading order: across the slide in bands, and down each column of a band that has them.
 function arrange(parts, S) {
   if (parts.length < 2) return parts;
@@ -119,13 +134,13 @@ export class Deck {
     const { src } = this, N = Math.min(src.numPages, 150), all = new Map(), lead = new Map(), after = new Map(), rects = new Map(), pages = []; let bold = 0, chars = 0;
     for (let n = 1; n <= N; n++) pages.push(first[n] || await src.words(n));
     const segs = pages.map(p => segments(p.items));
-    segs.forEach((l, i) => { for (const k of new Set(l.filter(s => s.y1 < pages[i].h * 0.25 || s.y0 > pages[i].h * 0.88).map(s => key(s.text) + '@' + Math.round(s.y0 / pages[i].h * 12)))) all.set(k, (all.get(k) || 0) + 1); });
+    segs.forEach((l, i) => { for (const k of new Set(l.filter(s => (s.y1 < pages[i].h * 0.25 || s.y0 > pages[i].h * 0.88) && !coded(s)).map(s => key(s.text) + '@' + Math.round(s.y0 / pages[i].h * 12)))) all.set(k, (all.get(k) || 0) + 1); });
     for (const [k, c] of all) if (k[0] !== '@' && c >= Math.max(3, N * (/@(1[01]|12)$/.test(k) ? 0.35 : 0.65))) this.head.add(k.split('@')[0]);
     // A section name that fills most of a deck sits under the real header, so it stays.
     for (const k of [...this.head]) { let below = 0, seen = 0; segs.forEach((l, i) => { const me = l.find(s => key(s.text) === k && s.y1 < pages[i].h * 0.25); if (!me) return; seen++; if (l.some(s => s.base < me.base - me.size * 0.5 && this.head.has(key(s.text)))) below++; }); if (below > seen / 2) this.head.delete(k); }
     segs.forEach((l, i) => { for (const k of new Set(l.filter(s => s.y0 > pages[i].h * 0.88).flatMap(s => s.text.split(/\s+[·|•]\s+/)).map(key))) this.foot.set(k, (this.foot.get(k) || 0) + 1); });
     segs.forEach((l, i) => {
-      const t = l.filter(s => s.y1 < pages[i].h * 0.3 && !this.head.has(key(s.text)) && !MARK.test(s.text) && s.text.length < 80).sort((a, b) => Math.round((a.base - b.base) / 12) || a.x0 - b.x0);
+      const t = l.filter(s => s.y1 < pages[i].h * 0.3 && !this.head.has(key(s.text)) && !MARK.test(s.text) && !coded(s) && s.text.length < 80).sort((a, b) => Math.round((a.base - b.base) / 12) || a.x0 - b.x0);
       t.forEach((s, k) => { const q = key(s.text); if (!q) return; this.top.set(q, (this.top.get(q) || 0) + 1); if (k) after.set(q, (after.get(q) || 0) + 1); else lead.set(q, (lead.get(q) || 0) + 1); });
     });
     for (const [k, c] of lead) if (c >= 3 && c < N * 0.9 && (after.get(k) || 0) < c * 0.25) this.sections.add(k);
@@ -145,9 +160,9 @@ export class Deck {
 
   blocks(r, next) {
     if (this.buildsUp(r, next)) return [];
-    const { n, w: PW, h: PH } = r, known = t => this.head.has(key(t)), W = f => f.x1 - f.x0, items = [], words = [];
+    const { n, w: PW, h: PH } = r, known = t => /\p{L}/u.test(t) && this.head.has(key(t)), W = f => f.x1 - f.x0, items = [], words = [];
     const pics = r.pics.filter(f => !this.decor.has(this.spot(f))).map(f => ({ ...f }));
-    const segs = segments(r.items), title = new Set(segs.filter(s => s.y1 < PH * 0.3 && (this.top.get(key(s.text)) > 1)).flatMap(s => s.items));
+    const segs = segments(r.items), title = new Set(segs.filter(s => s.y1 < PH * 0.3 && !(s.items.every(t => t.st.m) && segs.some(q => q.y1 < s.y1 && q.size > s.size * 1.3)) && (this.top.get(key(s.text)) > 1)).flatMap(s => s.items));
     for (const s of segs) for (const t of s.items) if (!(known(s.text) || (s.y0 > PH * 0.88 || s.y1 < PH * 0.08) && /^[-–—\s]*(page\s*)?\d{1,4}(\s*(of|\/)\s*\d+)?[-–—\s]*$/i.test(s.text))) items.push(t);
     const cells = new Set(r.grids.flatMap(g => g.rows.flat(2))), foot = [];
     for (let i = items.length - 1; i >= 0; i--) if (cells.has(items[i].of || items[i])) items.splice(i, 1);
@@ -156,8 +171,9 @@ export class Deck {
     // Words a picture was later laid over cannot be read on the slide, so the book prints them.
     const covered = t => t.ops?.length && pics.some(f => (f.m || [f]).some(b => b.img && b.at > Math.max(...t.ops) && Math.min(b.x1, t.x1) - Math.max(b.x0, t.x0) > W(t) * 0.5 && Math.min(b.y1, t.y1) - Math.max(b.y0, t.y0) > (t.y1 - t.y0) * 0.5));
     const inside = t => !title.has(t) && !covered(t) && pics.some(f => (Math.min(f.x1, t.x1) - Math.max(f.x0, t.x0)) > W(t) * 0.85 && Math.min(f.y1, t.y1) - Math.max(f.y0, t.y0) > (t.y1 - t.y0) * 0.95);
-    const math = formulas(items.filter(t => !inside(t) && !covered(t))), inMath = new Set(math.flat());
-    for (const t of items) if (!inside(t) && !inMath.has(t)) words.push(t);
+    const code = listings(items.filter(t => !inside(t) && !title.has(t))), inCode = new Set(code.flatMap(g => g.flatMap(l => l.items)));
+    const math = formulas(items.filter(t => !inside(t) && !covered(t) && !inCode.has(t))), inMath = new Set(math.flat());
+    for (const t of items) if (!inside(t) && !inMath.has(t) && !inCode.has(t)) words.push(t);
     const kept = new Set([...inMath, ...items.filter(inside)].map(t => t.of || t)), hide = r.items.filter(t => !kept.has(t)).flatMap(t => t.ops || []);
     const fig = (b, o) => ({ type: 'fig', page: n, rect: b, aspect: (b.x1 - b.x0) / (b.y1 - b.y0), hide, slide: PW, ...o });
     // A formula is printed without a picture that only laps over its edge.
@@ -168,7 +184,8 @@ export class Deck {
     for (const p of paras) { const m = MARK.exec(p.text); p.runs = runsOf(p, this.boldAll); if (m) { p.li = m[1] || m[2]; let cut = m[0].length; while (cut > 0 && p.runs.length) { const q = p.runs[0], c = Math.min(cut, q.t.length); q.t = q.t.slice(c); cut -= c; if (!q.t) p.runs.shift(); } p.text = p.text.slice(m[0].length); } }
     // Titles: whatever leads the slide, then names seen at the top of other slides too.
     const line = (a, b) => Math.abs(a.base - b.base) < 14 ? a.x0 - b.x0 : a.base - b.base, heads = [], small = []; let rest = paras.filter(p => p.text.trim()).sort(line);
-    const wordy = rest.filter(p => /\p{L}{2}/u.test(p.text) && !p.li), lead1 = l => { const big = Math.max(0, ...l.map(p => p.size)); return big > size * 1.25 && l.find(p => p.size > big * 0.9); }, main = lead1(wordy.filter(p => p.lines[0].y1 < PH * 0.3)) || lead1(wordy), lone = main && !pics.length && !math.length && !r.grids.length && rest.filter(p => p.base > main.base).length < 3;
+    const wordy = rest.filter(p => /\p{L}{2}/u.test(p.text) && !p.li), lead1 = l => { const big = Math.max(0, ...l.map(p => p.size)); return big > size * 1.25 && l.find(p => p.size > big * 0.9); }, main = lead1(wordy.filter(p => p.lines[0].y1 < PH * 0.3)) || lead1(wordy), lone = main && !pics.length && !math.length && !code.length && !r.grids.length && rest.filter(p => p.base > main.base).length < 3;
+    if (lone && rest[1] === main && /^\d{1,2}$/.test(rest[0].text.trim())) rest.shift(); // the number of a part, over its name
     // A small label above the title: the name of the section, usually.
     if (main && (main.lines[0].y1 < PH * 0.35 || lone)) while (rest[0] !== main && rest[0].size < main.size * 0.7 && rest[0].base < main.base && rest[0].text.length < 80 && !rest[0].li) small.push(rest.shift());
     const label = small.map(p => key(p.text).replace(/^# /, '')), known2 = small.findIndex((p, i) => this.sections.has(key(p.text)) || label[i] === this.section), divider = lone && rest[0] === main && !(known2 >= 0 && label[known2] === this.section) && n > 1 && main.size > size * 1.5 && main.lines[0].y1 > PH * 0.3;
@@ -178,6 +195,7 @@ export class Deck {
     for (const g of r.grids) parts.push({ y: g.y0, x: g.x0, r: g, grid: true, b: { type: 'table', page: n, text: '', rows: g.rows.map(q => q.map(t => { const ps = paragraphs(segments(t)), runs = ps.flatMap((p, i) => { const x = runsOf(p, this.boldAll); if (i && x[0]) x[0].t = ' ' + x[0].t; return x; }); return { text: runs.map(x => x.t).join(''), runs }; })) } });
     for (const p of parts) if (p.grid) p.b.text = p.b.rows.flat().map(q => q.text).join('\n');
     for (const g of math) { const b = box(g), p = Math.min(10, S * 0.3), q = { x0: Math.max(0, b.x0 - p), y0: Math.max(0, b.y0 - p), x1: Math.min(PW, b.x1 + p), y1: Math.min(PH, b.y1 + p) }; parts.push({ y: b.y0, x: b.x0, b: fig(q, { math: true, ...laps(q) }), r: b }); }
+    for (const g of code) { const b = box(g); parts.push({ y: b.y0, x: b.x0, r: b, grid: true, b: typed(g, n) }); }
     if (r.photo) pics.push({ x0: 0, y0: 0, x1: PW, y1: PH, img: true });
     const caps = new Set();
     for (const f of pics) {
@@ -198,7 +216,7 @@ export class Deck {
     }
     // Pictures side by side on the slide stay side by side.
     for (let i = 0; i < parts.length - 1; i++) { const a = parts[i], b = parts[i + 1], both = Math.min(a.r.y1, b.r.y1) - Math.max(a.r.y0, b.r.y0); if (a.words || b.words || a.b.math || b.b.math || a.grid || b.grid || (a.b.pals?.length || 0) > 1 || both < Math.min(a.r.y1 - a.r.y0, b.r.y1 - b.r.y0) * 0.5 || near(a.r, b.r, -4)) continue; const [l, r] = a.r.x0 < b.r.x0 ? [a, b] : [b, a]; l.b.pals = [...(l.b.pals || []), r.b, ...(r.b.pals || [])]; delete r.b.pals; l.caps = [...(l.caps || [l.cap]), ...(r.caps || [r.cap])].filter(Boolean); l.r = join(l.r, r.r); parts.splice(i--, 2, l); }
-    for (const p of parts) { out.push(p.b); for (const c of p.caps || []) out.push({ ...text(c), type: 'cap' }); if (p.cap && !p.caps) out.push({ ...text(p.cap), type: 'cap' }); }
+    for (const p of parts) { out.push(...[p.b].flat()); for (const c of p.caps || []) out.push({ ...text(c), type: 'cap' }); if (p.cap && !p.caps) out.push({ ...text(p.cap), type: 'cap' }); }
 
     const h = (p, level) => ({ type: 'h', level, page: n, text: p.text.trim(), runs: p.runs, rag: true }), top = [];
     if (n === 1 && this.lead) { const i = heads.findIndex(p => p.text === this.lead); if (i >= 0 && this.src.named === this.title) { heads.splice(i, 1); if (!out.length && heads.every(p => this.title.endsWith(p.text))) return []; } if (!heads.length && !out.length) return []; }

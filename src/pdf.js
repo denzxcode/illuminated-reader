@@ -9,7 +9,7 @@ let worker;
 
 export async function openPdf(data) {
   worker ??= new pdfjs.PDFWorker({ port: new Worker(), verbosity: pdfjs.VerbosityLevel.ERRORS });
-  const task = pdfjs.getDocument({
+  const task = pdfjs.getDocument({ fontExtraProperties: true,
     data, worker, verbosity: pdfjs.VerbosityLevel.ERRORS,
     cMapUrl: base + 'cmaps/', cMapPacked: true,
     standardFontDataUrl: base + 'standard_fonts/',

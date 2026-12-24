@@ -2,13 +2,14 @@
 // paragraphs, list items, captions, figures) for the storybook view.
 import { OPS, Util } from 'pdfjs-dist';
 import { Deck, isDeck } from './slides.js';
+import { fractions, halves } from './math.js';
 
 const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
 const area = r => Math.max(0, r.x1 - r.x0) * Math.max(0, r.y1 - r.y0);
 const near = (a, b, d) => a.x0 - d < b.x1 && b.x0 - d < a.x1 && a.y0 - d < b.y1 && b.y0 - d < a.y1;
 const join = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
 const TERMINAL = /[.!?:;”"’)\]]\s*$/;
-const BULLET = /^([•◦▪●○■–—*·‣❖➢✓-]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s+/;
+const BULLET = /^([\u25A0-\u25B1\u25B4-\u25BC\u25BE-\u25FF\u2605\u2606\u2610-\u2612\u2713-\u2718\u2726-\u2767\u2794-\u27BE\u2B1B\u2B1C\u2B24\u0E4F\uF020-\uF0FF•◦▪●○■◼◻◾▸–—*·‣❖➢✓-]|\(?\d{1,2}[.)]|\(?[a-z][.)]|\(?[A-Z]\))\s+/;
 
 const IMAGES = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject]);
 
@@ -60,16 +61,18 @@ export class Source {
     const vp = page.getViewport({ scale: 1 });
     const [tc, ol] = await Promise.all([page.getTextContent(), page.getOperatorList()]);
     const { items, chars, junk } = this.pieces(page, vp, tc, ol);
-    this.lastBackdrop = null; const { figs, pics, grids } = this.figures(ol, vp, items); this.texts.set(n, { w: vp.width, h: vp.height, items: items.map(({ str, x0, x1, y0, y1 }) => ({ str, x0, x1, y0, y1 })) });
+    this.lastBackdrop = null; const { figs, pics, grids, marks, bars } = this.figures(ol, vp, items), redo = () => this.figures(ol, vp, items);
+    if (this.lastBackdrop === 'img') for (const t of items) t.st = { ...t.st, m: false }; // a scan's hidden text is often in a typewriter font
+    this.texts.set(n, { w: vp.width, h: vp.height, items: items.map(({ str, x0, x1, y0, y1 }) => ({ str, x0, x1, y0, y1 })) });
     page.cleanup();
-    return { n, w: vp.width, h: vp.height, items, figs, pics, grids, backdrop: this.lastBackdrop, chars, unreadable: chars > 0 && junk / chars > 0.15 };
+    return { n, w: vp.width, h: vp.height, items, figs, pics, grids, marks, bars, redo, backdrop: this.lastBackdrop, chars, unreadable: chars > 0 && junk / chars > 0.15 };
   }
   pieces(page, vp, tc, ol) {
     const styles = {}, drawn = ol && this.link(tc.items, ol);
     for (const f of Object.keys(tc.styles)) {
       let name = tc.styles[f].fontFamily || '', o = {};
       try { if (page.commonObjs.has(f)) { o = page.commonObjs.get(f) || {}; name += ' ' + (o.name || ''); } } catch { /* unnamed font */ }
-      styles[f] = { i: !!o.italic || /ital|obliq/i.test(name), b: !!o.bold || /bold|black|heavy|semib|demi/i.test(name), m: /mono|courier|consol|menlo/i.test(name), x: /CMMI|CMSY|CMEX|MSBM|MSAM|math/i.test(name) };
+      styles[f] = { i: !!o.italic || /ital|obliq|cmti|sfti/i.test(name), b: !!o.bold || /bold|black|heavy|semib|demi|cmbx|sfbx/i.test(name), m: /mono|courier|consol|menlo|cmtt|sftt/i.test(name), d: /dingbat|wingding|webding/i.test(name), x: /CMMI|CMSY|CMEX|MSBM|MSAM|math/i.test(name), e: /CMEX|MathExt/i.test(name) };
     }
     const items = [];
     let junk = 0, chars = 0;
@@ -81,9 +84,13 @@ export class Source {
       chars += it.str.length;
       junk += (it.str.match(/[\u0000-\u0008\uE000-\uF8FF\uFFFD\u0590-\u08FF]/g) || []).length;
       // Trim padding spaces so the box covers the ink only.
+      const sign = styles[it.fontName]?.d && /^[\p{L}\p{N}]$/u.test(it.str.trim()) ? '▪' : ''; // a font of signs, where a letter stands for an arrow or a tick
       const lead = it.str.length - it.str.trimStart().length, cw = it.width / it.str.length;
       const x0 = m[4] + lead * cw * 0.6;
-      items.push({ str: it.str.trim(), x0, x1: Math.max(x0 + 1, m[4] + it.width - (it.str.length - it.str.trimEnd().length) * cw * 0.6), base: m[5], y0: m[5] - size * 0.78, y1: m[5] + size * 0.22, size, st: styles[it.fontName] || {}, fn: it.fontName, ...drawn?.[k] });
+      items.push({ str: sign || drawn?.[k].words || it.str.trim(), x0, x1: Math.max(x0 + 1, m[4] + it.width - (it.str.length - it.str.trimEnd().length) * cw * 0.6), base: m[5], y0: m[5] - size * 0.78, y1: m[5] + size * 0.22, size, st: styles[it.fontName] || {}, fn: it.fontName, ...drawn?.[k] });
+      if (items.at(-1).st.e || it.str.trim() === '√' && items.at(-1).st.x) { // tall brackets and roots hang down from their line, and the wider they are the taller
+        const t = items.at(-1), w = (t.x1 - t.x0) / size, k = /[()]/.test(t.str) ? [0.53, 0.66, 0.76] : /[[\]{}]/.test(t.str) ? [0.45, 0.5, 0.56] : null, h = k ? 1.2 + 0.6 * k.filter(v => w > v).length : t.st.e ? 1.6 : 1; t.y0 = t.base; t.y1 = t.base + size * h; t.base += size * (h / 2 + 0.25);
+      }
       // A shadow is the same words printed twice, a hair apart. Only the top copy is kept.
       const top = items.at(-1), under = items.findLastIndex((o, i) => i < items.length - 1 && o.str === top.str && Math.abs(o.size - top.size) < 0.5 && Math.abs(o.x0 - top.x0) < size * 0.13 && Math.abs(o.base - top.base) < size * 0.13);
       if (under >= 0) { const [o] = items.splice(under, 1); if (top.ops) top.ops = [...top.ops, ...(o.ops || [])]; chars -= it.str.length; }
@@ -93,10 +100,10 @@ export class Source {
   // Which drawing steps printed each piece of text, and in what colour.
   link(items, ol) {
     const flat = t => t.normalize('NFKC').replace(/\s+/g, ''), shows = []; let col = '', k = 0; const stack = [];
-    ol.fnArray.forEach((f, i) => { const a = ol.argsArray[i]; if (f === OPS.save) stack.push(col); else if (f === OPS.restore) col = stack.pop() ?? col; else if (f === OPS.setFillRGBColor) col = String(a.length > 1 ? [...a] : a[0]); else if (f === OPS.showText) shows.push({ k: k++, col, t: flat(a[0].map(g => g?.unicode || '').join('')) }); });
+    ol.fnArray.forEach((f, i) => { const a = ol.argsArray[i]; if (f === OPS.save) stack.push(col); else if (f === OPS.restore) col = stack.pop() ?? col; else if (f === OPS.setFillRGBColor) col = String(a.length > 1 ? [...a] : a[0]); else if (f === OPS.showText) shows.push({ k: k++, col, t: flat(a[0].map(g => g?.unicode || '').join('')), said: a[0].map(g => g?.unicode || '').join('') }); });
     if (shows.map(s => s.t).join('') !== items.map(t => flat(t.str || '')).join('')) return null;
     const out = []; let s = 0, used = 0;
-    for (const it of items) { let left = flat(it.str || '').length; const ops = []; let c; while (left > 0) { while (used >= shows[s].t.length) { s++; used = 0; } c ??= shows[s].col; if (ops.at(-1) !== shows[s].k) ops.push(shows[s].k); const take = Math.min(left, shows[s].t.length - used); left -= take; used += take; } out.push({ ops, col: c }); }
+    for (const it of items) { let left = flat(it.str || '').length; const ops = []; let c; const from = [s, used]; while (left > 0) { while (used >= shows[s].t.length) { s++; used = 0; } c ??= shows[s].col; if (ops.at(-1) !== shows[s].k) ops.push(shows[s].k); const take = Math.min(left, shows[s].t.length - used); left -= take; used += take; } const o = { ops, col: c }; if (/^(\S ){4,}\S$/.test((it.str || '').trim())) { let i = 0, said = ''; for (const k of shows.slice(from[0], s + 1).map(q => q.said).join('')) { const w = !k.trim(); if (!w) i++; if (i > from[1] && i <= from[1] + flat(it.str).length) said += k; } if (/\S{2}/.test(said)) o.words = said.replace(/\s+/g, ' ').trim(); } out.push(o); }
     return out;
   }
 
@@ -127,19 +134,24 @@ export class Source {
       }
     }
     // Merge neighbours into whole figures.
-    const cells = boxes.filter(b => !b.img), gather = boxes => { const cl = [];
+    const inside = (r, t) => { const x = (t.x0 + t.x1) / 2, y = (t.y0 + t.y1) / 2; return x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1; };
+    const thin = this.deck ? [] : boxes.filter(b => !b.img && b.y1 - b.y0 < 1.8 && b.x1 - b.x0 > 3 && b.x1 - b.x0 < PW * 0.7), bars = new Set(thin.filter(b => halves(b, items)));
+    const cells = boxes.filter(b => !b.img), words = items.filter(t => t.str.length > 24), marks = boxes.filter(b => !b.img || edgy(b, PW, PH)).map(b => spot(b)),
+      // Not drawings: what every page has, the line under a link, and a panel of colour behind a text.
+      plain = b => bars.has(b) || this.fixed?.has(spot(b)) || !b.img && (b.y1 - b.y0 < 2.5 && items.some(t => b.x0 > t.x0 - 3 && b.x1 < t.x1 + 3 && b.y0 > t.base - 1 && b.y0 < t.base + t.size * 0.35) || !this.deck && this.lastBackdrop === 'img' && b.y1 - b.y0 < PH * 0.5 && items.some(t => inside(b, t)) || !this.deck && area(b) > PW * PH * 0.06 && words.filter(t => t.x0 > b.x0 - 2 && t.x1 < b.x1 + 2 && t.y0 > b.y0 - 2 && t.y1 < b.y1 + 2).length > 2);
+    const gather = boxes => { const cl = [];
     for (let b of boxes) {
       if (!b.img && (b.x1 - b.x0 < 0.5 && b.y1 - b.y0 < 0.5)) continue;
       for (let k = cl.length - 1; k >= 0; k--) if (near(cl[k], b, 7)) { const c = cl.splice(k, 1)[0]; b = { ...join(b, c), n: b.n + c.n, img: b.img || c.img, m: [...(b.m || [b]), ...(c.m || [c])] }; k = cl.length; }
       cl.push(b);
-    } return cl; }, cl = gather(boxes);
-    const inside = (r, t) => { const x = (t.x0 + t.x1) / 2, y = (t.y0 + t.y1) / 2; return x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1; };
-    const grids = cl.filter(c => !c.img && c.n > 3 && c.x1 - c.x0 > 120 && c.y1 - c.y0 > 40).map(c => grid(c, cells.filter(b => inside(c, b) || near(c, b, 0.5)), items)).filter(Boolean);
+    } return cl; }, cl = gather(boxes.filter(b => !plain(b)));
+    const grids = cl.filter(c => !c.img && c.n > 3 && c.x1 - c.x0 > 120 && c.y1 - c.y0 > 40).map(c => grid(c, cells.filter(b => inside(c, b) || near(c, b, 0.5)), items)).filter(g => g && (!g.odd || !this.deck));
+    if (!this.deck) for (const g of grids) g.ruled = ruled(g, cells);
     const figs = cl.filter(c => {
       const w = c.x1 - c.x0, h = c.y1 - c.y0;
       if (c.img) return w > 26 && h > 26;
-      if (c.n < 4 || w < 60 || h < 40) return false;
       const t = items.filter(i => inside(c, i));               // a boxed paragraph is text, not a drawing
+      if (c.n < 4 || w < 60 || h < 40 && !(h > 12 && t.length > 3 && t.every(i => i.str.length < 5) && c.m.filter(b => t.filter(i => inside(b, i)).length === 1).length > 3)) return false; // a row of boxes is one
       const long = t.filter(i => i.str.length > 34).reduce((s, i) => s + i.str.length, 0);
       return long < 160;
     });
@@ -148,7 +160,7 @@ export class Source {
     for (const f of figs) for (let pass = 0; pass < 2; pass++) for (const t of items)
       if (t.str.length < 22 && !BULLET.test(t.str + ' ') && !/^(fig|table|plate|chart)/i.test(t.str) && !inside(f, t) && near(f, t, 9) && !items.some(o => o !== t && Math.abs(o.base - t.base) < 3 && o.x0 < t.x1 + 14 && t.x0 < o.x1 + 14 && o.str.length > 26 && !inside(f, o))) Object.assign(f, join(f, t));
     const outer = (f, i, all) => !all.some((g, j) => j !== i && area(g) > area(f) && inside(g, f));
-    return { grids, pics: pics.filter(f => outer(f, 0, pics) && !grids.some(g => inside(g, f))), figs: figs.map(f => ({ x0: Math.max(0, f.x0 - 3), y0: Math.max(0, f.y0 - 3), x1: Math.min(PW, f.x1 + 3), y1: Math.min(PH, f.y1 + 3), fig: true })).filter(outer) };
+    return { grids, marks, bars: thin, pics: pics.filter(f => outer(f, 0, pics) && !grids.some(g => inside(g, f))), figs: figs.map(f => ({ x0: Math.max(0, f.x0 - 3), y0: Math.max(0, f.y0 - 3), x1: Math.min(PW, f.x1 + 3), y1: Math.min(PH, f.y1 + 3), fig: true })).filter(outer) };
   }
 
   // The PDF's own table of contents, if it has a useful one.
@@ -170,9 +182,15 @@ export class Source {
         if (it.y1 < r.h * 0.1 || it.y0 > r.h * 0.9) { const s = furn(it); seen.set(s, (seen.get(s) || 0) + 1); }
       }
     }
+    // Lines, boxes and small signs in the same place on most pages belong to the template.
+    const far = this.numPages > count + 8 ? [0.35, 0.55, 0.75, 0.95].map(f => Math.round(f * this.numPages)) : [], sample = this.first.filter(Boolean), late = []; for (const n of far) late.push(await this.raw(n));
+    const times = l => { const m = new Map(); for (const r of l) for (const k of new Set(r.marks)) m.set(k, (m.get(k) || 0) + 1); return m; }, all = times([...sample, ...late]), end = times(late);
+    this.fixed = new Set([...all].filter(([k, c]) => c > 2 && c >= (sample.length + late.length) * 0.6 && (!late.length || end.get(k) > 1)).map(([k]) => k));
     this.bodySize = [...hist].sort((a, b) => b[1] - a[1])[0]?.[0] || 11;
     for (const [s, c] of seen) if (c >= 3) this.furniture.set(s, c);
-    if (isDeck(this.first.filter(Boolean))) { this.deck = new Deck(this); this.template = this.first.filter(p => p?.backdrop === 'img').length > 2; await this.deck.learn(this.first); }
+    if (isDeck(this.first.filter(Boolean))) { this.deck = new Deck(this); this.template = this.first.filter(p => p?.backdrop === 'img').length > 2; }
+    for (const r of sample) { Object.assign(r, r.redo()); delete r.redo; }
+    if (this.deck) await this.deck.learn(this.first);
   }
 
   async blocks(n) {
@@ -180,16 +198,29 @@ export class Source {
     delete this.first[n];
     if (this.deck && !r.unreadable) { r.photo = r.backdrop === 'img' && !this.template; return this.deck.blocks(r, next); }
     const whole = [{ type: 'fig', page: n, rect: { x0: 0, y0: 0, x1: r.w, y1: r.h }, aspect: r.w / r.h, whole: true }];
-    let items = r.items.filter(it => !((it.y1 < r.h * 0.1 || it.y0 > r.h * 0.9) && (this.furniture.has(furn(it)) || /^[-–—\s]*(page\s*)?(\d{1,4}|[ivxl]{1,6})(\s*(of|\/)\s*\d+)?[-–—\s]*$/i.test(it.str))));
+    const edge = it => it.y1 < r.h * 0.1 || it.y0 > r.h * 0.9, stock = it => edge(it) && this.furniture.has(furn(it)), folio = it => edge(it) && /^[-–—\s]*(page\s*)?(\d{1,4}|[ivxl]{1,6})(\s*(of|\/)\s*\d+)?[-–—\s]*$/i.test(it.str);
+    // A page number stands by itself; a number or a letter close to other words is part of a line.
+    const kept = new Set(r.items.filter(it => !stock(it) && !folio(it))), loose = r.items.filter(it => !kept.has(it) && it.str.length < 5);
+    for (let grew = true; grew;) { grew = false; for (const it of loose) if (!kept.has(it) && [...kept].some(o => { const d = Math.max(o.size, it.size) * 0.7; return o.x0 < it.x1 + d && it.x0 < o.x1 + d && o.y0 < it.y1 + 1.2 && it.y0 < o.y1 + 1.2; })) { kept.add(it); grew = true; } }
+    let items = r.items.filter(it => kept.has(it));
+    r.figs = r.figs.filter(f => f.y0 < r.h * 0.85 || !r.items.some(t => near(f, t, 0)) || r.items.some(t => near(f, t, 0) && items.includes(t)));
+    if (r.chars < 20 && r.marks.length > 150) return whole; // words drawn as shapes: there is nothing to set, so the page is shown as it is
     if (r.unreadable || !items.length && !r.figs.length) return r.chars || r.backdrop === 'img' ? whole : items.length ? whole : [];
+    // Ruled tables: set as tables, or kept as pictures where cells are joined.
+    const tables = r.grids.filter(g => g.ruled).map(g => ({ ...g, fig: true })), within = (g, t) => (t.x0 + t.x1) / 2 > g.x0 && (t.x0 + t.x1) / 2 < g.x1 && (t.y0 + t.y1) / 2 > g.y0 && (t.y0 + t.y1) / 2 < g.y1;
+    r.figs = [...r.figs.filter(f => !tables.some(g => within(g, f))), ...tables.filter(g => !r.figs.some(f => area(f) > area(g) * 1.1 && within(f, g)))];
     const inFig = it => r.figs.some(f => (it.x0 + it.x1) / 2 > f.x0 && (it.x0 + it.x1) / 2 < f.x1 && (it.y0 + it.y1) / 2 > f.y0 && (it.y0 + it.y1) / 2 < f.y1);
     items = items.filter(it => !inFig(it));
     const body = this.bodySize;
-    const out = [];
-    for (const g of regions([...items, ...r.figs], body)) {
+    if (r.backdrop === 'img') for (const t of items) if (t.size > body * 0.7 && t.size < body * 1.4) t.size = body; // sizes read from a scan are rough
+    // Notes in the margin, small and outside the column, are read after the text beside them.
+    const notes = aside(items, body, r.w); if (notes.length) items = items.filter(t => !notes.includes(t));
+    const sums = fractions(items, r.bars, body), out = []; items = sums.items;
+    for (const g of regions([...items, ...r.figs, ...sums.figs], body)) {
       if (g.table) { const b = g.items.reduce(join); out.push(fig(n, { x0: Math.max(0, b.x0 - 5), y0: Math.max(0, b.y0 - 5), x1: Math.min(r.w, b.x1 + 5), y1: Math.min(r.h, b.y1 + 5) })); }
       else out.push(...paragraphs(g.items, body, n));
     }
+    if (notes.length) { const last = out.at(-1), open = last?.type === 'p' && out.length > 1 && !TERMINAL.test(last.text); out.splice(open ? -1 : out.length, 0, ...paragraphs(notes, median(notes.map(t => t.size)), n).filter(b => b.text).map(b => ({ ...b, type: 'cap', text: (b.mark ? b.mark + ' ' : '') + b.text, runs: b.mark ? [{ t: b.mark + ' ', i: false, b: false }, ...b.runs] : b.runs, rag: true, align: undefined }))); }
     return out;
   }
 }
@@ -226,12 +257,30 @@ function mend(c) {
 function grid(c, boxes, items) {
   const edges = v => { const out = []; for (const x of v.sort((a, b) => a - b)) if (!out.length || x - out.at(-1) > 5) out.push(x); return out; };
   const xs = edges(boxes.filter(b => b.y1 - b.y0 > 9).flatMap(b => [b.x0, b.x1])), ys = edges(boxes.filter(b => b.x1 - b.x0 > 20).flatMap(b => [b.y0, b.y1])), C = xs.length - 1, R = ys.length - 1;
+  const odd = C > 1 && R > 3 && C < 13 && R < 61 ? { x0: xs[0], x1: xs[C], y0: ys[0], y1: ys[R], odd: true } : null;
   if (C < 2 || R < 2 || C > 12 || R > 60) return null; const rows = Array.from({ length: R }, () => Array.from({ length: C }, () => []));
-  for (const t of items) { const y = (t.y0 + t.y1) / 2, x = t.x0 + 2, r = ys.findLastIndex(v => v <= y), q = xs.findLastIndex(v => v <= x); if (r >= 0 && r < R && q >= 0 && q < C) { if (t.x1 > xs[q + 1] + 6) return null; rows[r][q].push(t); } }
-  const used = rows.filter(r => r.some(q => q.length)), full = used.flat().filter(q => q.length).length; return used.length > 1 && full >= used.length * C * 0.6 && used.length >= R * 0.6 ? { x0: xs[0], x1: xs[C], y0: ys[0], y1: ys[R], rows: used } : null;
+  for (const t of items) { const y = (t.y0 + t.y1) / 2, x = t.x0 + 2, r = ys.findLastIndex(v => v <= y), q = xs.findLastIndex(v => v <= x); if (r >= 0 && r < R && q >= 0 && q < C) { if (t.x1 > xs[q + 1] + 6) return odd; rows[r][q].push(t); } }
+  const used = rows.filter(r => r.some(q => q.length)), full = used.flat().filter(q => q.length).length; return used.length > 1 && full >= used.length * C * 0.6 && used.length >= R * 0.6 ? { x0: xs[0], x1: xs[C], y0: ys[0], y1: ys[R], rows: used } : odd;
+}
+const spot = b => [b.x0, b.y0, b.x1, b.y1].map(v => Math.round(v / 2)).join() + (b.img ? 'i' : ''), edgy = (b, W, H) => (b.x1 < W * 0.2 || b.x0 > W * 0.8 || b.y1 < H * 0.12 || b.y0 > H * 0.88) && area(b) < W * H * 0.05;
+// In a real table the lines run all the way across, and close it at both sides.
+function ruled(g, boxes) {
+  const run = (l, a, b) => { let end = a, sum = 0; for (const [s, e] of l.sort((p, q) => p[0] - q[0])) { const from = Math.max(s, end), to = Math.min(e, b); if (to > from) { sum += to - from; end = to; } } return sum / (b - a); };
+  const h = new Map(), near = boxes.filter(b => b.x1 > g.x0 - 3 && b.x0 < g.x1 + 3 && b.y1 > g.y0 - 3 && b.y0 < g.y1 + 3), at = (m, v, s) => { const k = [...m.keys()].find(q => Math.abs(q - v) < 3) ?? v; if (!m.has(k)) m.set(k, []); m.get(k).push(s); };
+  for (const b of near) if (b.x1 - b.x0 > 8) { at(h, b.y0, [b.x0, b.x1]); if (b.y1 - b.y0 > 3) at(h, b.y1, [b.x0, b.x1]); }
+  const side = x => run(near.filter(b => b.y1 - b.y0 > 3 && (Math.abs(b.x0 - x) < 3 || Math.abs(b.x1 - x) < 3)).map(b => [b.y0, b.y1]), g.y0, g.y1);
+  const full = [...h.values()].filter(l => run(l, g.x0, g.x1) > 0.9).length; return full > 2 && full > h.size * 0.5 && side(g.x0) > 0.8 && side(g.x1) > 0.8;
 }
 const furn = it => it.str.replace(/\d+/g, '#').trim() + '@' + Math.round(it.y0 / 6);
+const table = (page, g) => { const rows = g.rows.map(r => r.map(cell => { const lines = []; for (const t of [...cell].sort((a, b) => a.base - b.base || a.x0 - b.x0)) { const l = lines.findLast(l => Math.abs(l[0].base - t.base) < t.size * 0.45); if (l) l.push(t); else lines.push([t]); }
+  const runs = []; for (const l of lines) l.sort((a, b) => a.x0 - b.x0).forEach((t, k) => { const sp = !runs.length ? '' : !k || t.x0 - l[k - 1].x1 > 0.13 * t.size ? ' ' : '', i = !!t.st.i, b = !!t.st.b, last = runs.at(-1); if (last && last.i === i && last.b === b) last.t += sp + t.str; else runs.push({ t: sp + t.str, i, b }); }); return { text: runs.map(q => q.t).join(''), runs }; })); return { type: 'table', page, text: rows.flat().map(c => c.text).join('\n'), rows }; };
 const fig = (page, r) => ({ type: 'fig', page, rect: r, aspect: (r.x1 - r.x0) / (r.y1 - r.y0) });
+
+function aside(items, body, W) {
+  const main = items.filter(t => Math.abs(t.size - body) < body * 0.08 && t.str.length > 12), at = (l, q) => [...l].sort((a, b) => a - b)[Math.floor(l.length * q)]; if (main.length < 8) return [];
+  const x0 = at(main.map(t => t.x0), 0.1), x1 = at(main.map(t => t.x1), 0.9), out = items.filter(t => t.size < body * 0.87 && (t.x1 < x0 - 2 || t.x0 > x1 + 2));
+  return x1 - x0 > W * 0.4 && out.some(t => t.str.length > 3) ? out : [];
+}
 
 // Splits a page into reading-order regions by finding the tallest band of rows
 // that shares an empty vertical gutter. Narrow cells mark the band as a table.
@@ -243,7 +292,7 @@ function regions(items, body) {
     if (r && it.y0 < r.y1 - Math.min(2, body * 0.25)) { r.items.push(it); r.y1 = Math.max(r.y1, it.y1); } else rows.push({ y1: it.y1, items: [it] });
   }
   const X0 = Math.min(...items.map(i => i.x0)), X1 = Math.max(...items.map(i => i.x1));
-  const bw = 2, N = Math.ceil((X1 - X0) / bw) + 1, minGap = Math.max(9, body * 0.95);
+  const bw = 2, N = Math.ceil((X1 - X0) / bw) + 1, minGap = Math.max(9, body * 0.95), slim = Math.max(5, body * 0.55);
   let best = null;
   for (let i = 0; i < rows.length; i++) {
     const cov = new Uint8Array(N); let band = [];
@@ -251,10 +300,10 @@ function regions(items, body) {
       for (const it of rows[j].items) cov.fill(1, Math.max(0, Math.floor((it.x0 - X0) / bw)), Math.ceil((it.x1 - X0) / bw));
       band = band.concat(rows[j].items);
       const gaps = []; let run = 0, started = false;
-      for (let k = 0; k < N; k++) { if (cov[k]) { if (started && run * bw >= minGap) gaps.push(X0 + (k - run / 2) * bw); run = 0; started = true; } else run++; }
+      for (let k = 0; k < N; k++) { if (cov[k]) { if (started && run * bw >= slim) gaps.push({ x: X0 + (k - run / 2) * bw, slim: run * bw < minGap }); run = 0; started = true; } else run++; }
       if (!gaps.length) { if (cov.reduce((a, b) => a + b, 0) > N * 0.62) break; continue; } // one side may start higher
       if (best && band.length <= best.items.length) continue;
-      const good = gaps.map(x => gutter(band, x, body)).filter(Boolean);
+      const good = gaps.map(g => gutter(band, g.x, body, g.slim)).filter(Boolean);
       if (good.length) best = { i, j, items: band, cut: good.find(g => !g.table) || good[0] };
     }
   }
@@ -277,13 +326,14 @@ function isMath(lines, t) {
   return m / n > 0.22;
 }
 
-function gutter(band, x, body) {
+function gutter(band, x, body, slim) {
   const side = f => {
     const it = band.filter(f), text = it.filter(t => !t.fig), lines = new Map();
     for (const t of text) { const k = [...lines.keys()].find(b => Math.abs(b - t.base) < body * 0.4) ?? t.base; lines.set(k, (lines.get(k) || 0) + t.str.length + 1); }
     return { rows: lines.size, avg: lines.size ? [...lines.values()].reduce((a, b) => a + b, 0) / lines.size : 0, figs: it.length - text.length, w: Math.max(...it.map(t => t.x1)) - Math.min(...it.map(t => t.x0)), marks: text.every(t => t.str.length < 4 || BULLET.test(t.str + ' ')) };
   };
   const L = side(t => t.x1 <= x + 1), R = side(t => t.x1 > x + 1);
+  if (slim) return L.rows > 7 && R.rows > 7 && L.avg > 20 && R.avg > 20 ? { x } : null; // columns set close together
   if (L.marks && L.w < body * 3 && !L.figs) return null;               // list bullets
   if ((L.figs && !L.rows) || (R.figs && !R.rows)) return L.rows + R.rows >= 4 || L.figs && R.figs ? { x } : null;
   if (L.rows >= 4 && R.rows >= 4 && L.avg > 20 && R.avg > 20) return { x };
@@ -307,8 +357,8 @@ function paragraphs(items, body, page) {
     l.size = [...main].sort((a, b) => b[1] - a[1])[0][0];
     for (const t of l.items) {
       const sp = prev && t.x0 - prev.x1 > 0.13 * l.size ? ' ' : '';
-      const last = l.runs.at(-1), i = !!t.st.i, b = !!t.st.b;
-      if (last && last.i === i && last.b === b) last.t += sp + t.str; else l.runs.push({ t: sp + t.str, i, b });
+      const last = l.runs.at(-1), i = !!t.st.i, b = !!t.st.b, sup = prev && t.size < l.size * 0.76 && t.str.length < 8 && t.base < l.base - l.size * 0.15 ? (l.base - t.base) / l.size : 0;
+      if (last && last.i === i && last.b === b && !last.sup === !sup) last.t += sp + t.str; else l.runs.push({ t: sp + t.str, i, b, ...(sup && { sup }) });
       prev = t;
     }
     l.text = l.runs.map(r => r.t).join('');
@@ -318,11 +368,18 @@ function paragraphs(items, body, page) {
   const lead = median(lines.slice(1).map((l, i) => (l.base - lines[i].base) / l.size).filter(v => v > 0.8 && v < 2.2)) || 1.25;
   const leftEdge = median(lines.map(l => Math.round(l.x0)));
   const wide = lines.length >= 3;
+  // A list of references: the first line of each entry stands out to the left, and the line above an inset one is full.
+  const steps = lines.slice(1).map((l, i) => [lines[i], l]).filter(([a, b]) => b.x0 - a.x0 > b.size * 0.75 && b.x0 - a.x0 < b.size * 4 && Math.abs(a.x0 - X0) < b.size * 0.5), hung = steps.length > 2 && steps.filter(([a]) => a.x1 > X1 - W * 0.12).length > steps.length * 0.7 && lines.filter(l => l.x0 - X0 > l.size * 0.75).length > lines.length * 0.35;
   const out = []; let cur = null, pl = null;
   const seq = [...lines.map(l => ({ y: l.y0, l })), ...figs.map(f => ({ y: f.y0, f }))].sort((a, b) => a.y - b.y);
-  const headingish = l => l.size > body * 1.14 || (l.bold && l.text.length < 90 && !/[.,;]$/.test(l.text));
+  // Bold lines that run on, or that begin or end in the middle of a sentence, are not a heading.
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].bold) continue; let z = i; while (lines[z + 1]?.bold && Math.abs(lines[z + 1].size - lines[i].size) < 0.5 && lines[z + 1].base - lines[z].base < lines[i].size * lead * 1.32 && lines[z].x1 > X1 - W * 0.12) z++;
+    const t = lines.slice(i, z + 1).map(l => l.text).join(' '), solid = t.length < 120 && !/[.,;]$/.test(t) && !/^\p{Ll}/u.test(t) && t.split('(').length === t.split(')').length; for (; i <= z; i++) lines[i].head = solid; i--;
+  }
+  const headingish = l => l.size > body * 1.14 || l.bold && l.head;
   for (const { l, f } of seq) {
-    if (f) { out.push(fig(page, f)); cur = pl = null; continue; }
+    if (f) { out.push(f.rows ? table(page, f) : { ...fig(page, f), ...(f.plain && { plain: true, box: { x0: f.x0, y0: f.y0, x1: f.x1, y1: f.y1 } }) }); cur = pl = null; continue; }
     const mark = !headingish(l) && BULLET.exec(l.text);
     let fresh = !cur, tight = false, indent = false;
     if (cur) {
@@ -332,6 +389,8 @@ function paragraphs(items, body, page) {
       const short = wide && pl.x1 + first + l.size * 1.2 < X1 - W * 0.02;
       if (Math.abs(l.size - pl.size) > 0.12 * pl.size || headingish(l) !== headingish(pl) || l.mono !== pl.mono) fresh = true;
       else if (gap > lead * 1.32) fresh = true;
+      else if (/([.·…]\s?){4,}\s*[\d–-]+$/.test(pl.text)) fresh = tight = true; // a line of a table of contents
+      else if (hung && !mark) fresh = l.x0 - X0 < l.size * 0.5;
       else if (mark && (cur.type === 'li' || short)) fresh = true;
       else if (cur.type === 'h') fresh = false;
       else if (l.mono) fresh = tight = true;
@@ -342,7 +401,7 @@ function paragraphs(items, body, page) {
       const last = cur.runs.at(-1), first = l.runs[0];
       let glue = ' ';
       if (/[a-zà-ÿ]-$/.test(last.t) && /^[a-zà-ÿ]/.test(first.t)) { last.t = last.t.slice(0, -1); glue = ''; }
-      if (last.i === first.i && last.b === first.b) { last.t += glue + first.t; cur.runs.push(...l.runs.slice(1)); }
+      if (last.i === first.i && last.b === first.b && !last.sup && !first.sup) { last.t += glue + first.t; cur.runs.push(...l.runs.slice(1)); }
       else { first.t = glue + first.t; cur.runs.push(...l.runs); }
       cur.lines.push(l);
     } else {
@@ -359,6 +418,8 @@ function paragraphs(items, body, page) {
     const t = b.runs.map(r => r.t).join('').trim();
     b.text = t;
     if (b.type === 'h') {
+      if (b.runs.length > 1 && /^[^\p{L}\p{N}(“"'‘¿¡§#$]$/u.test(b.runs[0].t.trim())) { b.runs[1].t = b.runs[0].t.trim() + ' ' + b.runs[1].t.trimStart(); b.runs.shift(); }
+      const sign = /^[^\p{L}\p{N}(“"'‘¿¡§#$]\s+/u.exec(b.runs[0].t); if (sign) { b.runs[0].t = b.runs[0].t.slice(sign[0].length); b.text = t.slice(sign[0].length); } // a bullet before a heading
       if (t.length > 170 || b.lines.length > 4 || !/[\p{L}\p{N}]/u.test(t)) { b.type = 'p'; if (b.runs.every(r => r.b)) b.runs.forEach(r => r.b = t.length < 200); }
       else b.level = b.size > body * 1.55 ? 1 : b.size > body * 1.14 ? 2 : 3;
     }
@@ -369,9 +430,9 @@ function paragraphs(items, body, page) {
   }
   // Displayed formulas are kept as pictures: loose text would scramble them.
   for (let i = 0; i < out.length; i++) {
-    if (!out[i].math) continue;
-    let a = i, z = i; const stub = b => b && b.type === 'p' && (b.math || b.text.length < 7);
-    while (stub(out[a - 1])) a--; while (stub(out[z + 1])) z++;
+    if (!out[i].math && !out[i].plain) continue;
+    let a = i, z = i; const tall = (p, q) => q.box && Math.max(p.box.y1, q.box.y1) - Math.min(p.box.y0, q.box.y0) > body * 18, stub = b => b && (b.plain && b.box || b.type === 'p' && (b.math || b.text.length < 7));
+    while (stub(out[a - 1]) && !tall(out[z], out[a - 1])) a--; while (stub(out[z + 1]) && !tall(out[a], out[z + 1])) z++;
     const r = out.slice(a, z + 1).map(b => b.box).reduce(join), p = body * 0.35, top = out[a - 1]?.box?.y1 ?? 0, foot = out[z + 1]?.box?.y0 ?? Infinity;
     out.splice(a, z - a + 1, fig(page, { x0: r.x0 - p, y0: Math.min(r.y0, Math.max(r.y0 - p, top)), x1: r.x1 + p, y1: Math.max(r.y1, Math.min(r.y1 + p, foot)) })); out[a].plain = true; i = a;
   }
