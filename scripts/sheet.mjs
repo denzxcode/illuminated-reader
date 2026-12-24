@@ -1,0 +1,2 @@
+import { createCanvas, loadImage } from '@napi-rs/canvas'; import { writeFileSync } from 'node:fs';
+const [, , out, h, ...f] = process.argv; const im = await Promise.all(f.map(loadImage)); const ws = im.map(i => i.width * h / i.height); const c = createCanvas(ws.reduce((a, b) => a + b + 8, 0), +h), g = c.getContext('2d'); let x = 0; im.forEach((i, k) => { g.drawImage(i, x, 0, ws[k], +h); x += ws[k] + 8; }); writeFileSync(out, c.toBuffer('image/png'));

@@ -1,0 +1,27 @@
+{
+  "name": "illuminated-reader",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "scripts": {
+    "assets": "node scripts/copy-pdf-assets.mjs",
+    "sample": "node scripts/make-sample.mjs",
+    "dev": "npm run assets && vite",
+    "build": "npm run assets && vite build",
+    "preview": "vite preview",
+    "test": "node test/check.mjs"
+  },
+  "dependencies": {
+    "@fontsource/alegreya": "^5.3.1",
+    "@fontsource/grenze-gotisch": "^5.3.1",
+    "@fontsource/uncial-antiqua": "^5.3.1",
+    "pdfjs-dist": "^6.5.438",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "^1.2.1",
+    "pdf-lib": "^1.17.1",
+    "playwright-core": "^1.66.1",
+    "vite": "^8.4.6"
+  }
+}
