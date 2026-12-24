@@ -37,4 +37,4 @@ npm run dev
 | `scripts/make-set.py` | Models the candles, inkpot and quill in Blender and bakes their light |
 | `scripts/make-sample.mjs` | Makes the sample book |
 
-Made with Three.js, pdf.js and Blender. AI coding agents wrote the code.
+Made with Three.js, pdf.js and Blender.
