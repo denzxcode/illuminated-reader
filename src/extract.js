@@ -1,6 +1,7 @@
 // Turns each PDF page into an ordered list of semantic blocks (headings,
 // paragraphs, list items, captions, figures) for the storybook view.
 import { OPS, Util } from 'pdfjs-dist';
+import { Deck, isDeck } from './slides.js';
 
 const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
 const area = r => Math.max(0, r.x1 - r.x0) * Math.max(0, r.y1 - r.y0);
@@ -21,8 +22,9 @@ export class Source {
   destroy() { this.renders.clear(); return this.task.destroy(); }
 
   // Renders a page to a canvas `width` pixels wide; the few most recent are kept.
-  render(n, width) {
-    const key = n + ':' + width;
+  // `hide` numbers the pieces of text to leave out, because the book sets them itself.
+  render(n, width, hide = []) {
+    const key = n + ':' + width + ':' + hide.join();
     let p = this.renders.get(key);
     if (!p) {
       p = (async () => {
@@ -31,7 +33,9 @@ export class Source {
         const vp = page.getViewport({ scale: Math.min(width / vp1.width, 4200 / vp1.height) });
         const canvas = document.createElement('canvas');
         canvas.width = Math.ceil(vp.width); canvas.height = Math.ceil(vp.height);
-        await page.render({ canvas, viewport: vp }).promise;
+        const gone = new Set(hide), at = []; let seen = 0;
+        const operationsFilter = !gone.size ? null : (i, list) => { while (at.length <= i) at.push(list.fnArray[at.length] === OPS.showText ? seen++ : -1); return !gone.has(at[i]); };
+        await page.render({ canvas, viewport: vp, operationsFilter }).promise;
         return canvas;
       })();
       this.renders.set(key, p);
@@ -41,11 +45,22 @@ export class Source {
     return p;
   }
 
+  // Only the words of a page, without following its drawing.
+  async words(n) {
+    const page = await this.pdf.getPage(n), vp = page.getViewport({ scale: 1 }), r = this.pieces(page, vp, await page.getTextContent()); page.cleanup();
+    return { n, w: vp.width, h: vp.height, ...r };
+  }
   async raw(n) {
     const page = await this.pdf.getPage(n);
     const vp = page.getViewport({ scale: 1 });
     const [tc, ol] = await Promise.all([page.getTextContent(), page.getOperatorList()]);
-    const styles = {};
+    const { items, chars, junk } = this.pieces(page, vp, tc, ol);
+    this.lastBackdrop = null; const { figs, pics } = this.figures(ol, vp, items); this.texts.set(n, { w: vp.width, h: vp.height, items: items.map(({ str, x0, x1, y0, y1 }) => ({ str, x0, x1, y0, y1 })) });
+    page.cleanup();
+    return { n, w: vp.width, h: vp.height, items, figs, pics, backdrop: this.lastBackdrop, chars, unreadable: chars > 0 && junk / chars > 0.15 };
+  }
+  pieces(page, vp, tc, ol) {
+    const styles = {}, drawn = ol && this.link(tc.items, ol);
     for (const f of Object.keys(tc.styles)) {
       let name = tc.styles[f].fontFamily || '', o = {};
       try { if (page.commonObjs.has(f)) { o = page.commonObjs.get(f) || {}; name += ' ' + (o.name || ''); } } catch { /* unnamed font */ }
@@ -53,7 +68,7 @@ export class Source {
     }
     const items = [];
     let junk = 0, chars = 0;
-    for (const it of tc.items) {
+    for (const [k, it] of tc.items.entries()) {
       if (!it.str || !it.str.trim()) continue;
       const m = Util.transform(vp.transform, it.transform);
       const size = Math.hypot(m[2], m[3]);
@@ -63,24 +78,34 @@ export class Source {
       // Trim padding spaces so the box covers the ink only.
       const lead = it.str.length - it.str.trimStart().length, cw = it.width / it.str.length;
       const x0 = m[4] + lead * cw * 0.6;
-      items.push({ str: it.str.trim(), x0, x1: Math.max(x0 + 1, m[4] + it.width - (it.str.length - it.str.trimEnd().length) * cw * 0.6), base: m[5], y0: m[5] - size * 0.78, y1: m[5] + size * 0.22, size, st: styles[it.fontName] || {} });
+      items.push({ str: it.str.trim(), x0, x1: Math.max(x0 + 1, m[4] + it.width - (it.str.length - it.str.trimEnd().length) * cw * 0.6), base: m[5], y0: m[5] - size * 0.78, y1: m[5] + size * 0.22, size, st: styles[it.fontName] || {}, fn: it.fontName, ...drawn?.[k] });
+      // A shadow is the same words printed twice, a hair apart. Only the top copy is kept.
+      const top = items.at(-1), under = items.findLastIndex((o, i) => i < items.length - 1 && o.str === top.str && Math.abs(o.size - top.size) < 0.5 && Math.abs(o.x0 - top.x0) < size * 0.13 && Math.abs(o.base - top.base) < size * 0.13);
+      if (under >= 0) { const [o] = items.splice(under, 1); if (top.ops) top.ops = [...top.ops, ...(o.ops || [])]; chars -= it.str.length; }
     }
-    const figs = this.figures(ol, vp, items); this.texts.set(n, { w: vp.width, h: vp.height, items: items.map(({ str, x0, x1, y0, y1 }) => ({ str, x0, x1, y0, y1 })) });
-    page.cleanup();
-    return { n, w: vp.width, h: vp.height, items, figs, chars, unreadable: chars > 0 && junk / chars > 0.15 };
+    return { items, chars, junk };
+  }
+  // Which drawing steps printed each piece of text, and in what colour.
+  link(items, ol) {
+    const flat = t => t.normalize('NFKC').replace(/\s+/g, ''), shows = []; let col = '', k = 0; const stack = [];
+    ol.fnArray.forEach((f, i) => { const a = ol.argsArray[i]; if (f === OPS.save) stack.push(col); else if (f === OPS.restore) col = stack.pop() ?? col; else if (f === OPS.setFillRGBColor) col = String(a.length > 1 ? [...a] : a[0]); else if (f === OPS.showText) shows.push({ k: k++, col, t: flat(a[0].map(g => g?.unicode || '').join('')) }); });
+    if (shows.map(s => s.t).join('') !== items.map(t => flat(t.str || '')).join('')) return null;
+    const out = []; let s = 0, used = 0;
+    for (const it of items) { let left = flat(it.str || '').length; const ops = []; let c; while (left > 0) { while (used >= shows[s].t.length) { s++; used = 0; } c ??= shows[s].col; if (ops.at(-1) !== shows[s].k) ops.push(shows[s].k); const take = Math.min(left, shows[s].t.length - used); left -= take; used += take; } out.push({ ops, col: c }); }
+    return out;
   }
 
   // Finds pictures and vector drawings by following the drawing operators.
   figures(ol, vp, items) {
     let ctm = vp.transform; const stack = []; const boxes = [];
     const PW = vp.width, PH = vp.height;
-    const push = (r, kind) => {
+    const push = (r, kind, id) => {
       const v = Util.transform(ctm, [1, 0, 0, 1, 0, 0]);
       const pts = [[r[0], r[1]], [r[2], r[1]], [r[0], r[3]], [r[2], r[3]]].map(([x, y]) => [v[0] * x + v[2] * y + v[4], v[1] * x + v[3] * y + v[5]]);
       const b = { x0: Math.max(0, Math.min(...pts.map(p => p[0]))), x1: Math.min(PW, Math.max(...pts.map(p => p[0]))), y0: Math.max(0, Math.min(...pts.map(p => p[1]))), y1: Math.min(PH, Math.max(...pts.map(p => p[1]))) };
       if (!(b.x1 >= b.x0 && b.y1 >= b.y0)) return;
       if (area(b) > 0.8 * PW * PH) { this.lastBackdrop = kind; return; }
-      boxes.push({ ...b, n: 1, img: kind === 'img' });
+      boxes.push({ ...b, n: 1, img: kind === 'img', id });
     };
     const unit = [0, 0, 1, 1];
     for (let i = 0; i < ol.fnArray.length && boxes.length < 6000; i++) {
@@ -91,7 +116,7 @@ export class Source {
         case OPS.transform: ctm = Util.transform(ctm, a); break;
         case OPS.paintFormXObjectBegin: stack.push(ctm); if (a?.[0]) ctm = Util.transform(ctm, a[0]); break;
         case OPS.paintFormXObjectEnd: ctm = stack.pop() || ctm; break;
-        case OPS.paintImageXObject: case OPS.paintInlineImageXObject: case OPS.paintImageMaskXObject: push(unit, 'img'); break;
+        case OPS.paintImageXObject: case OPS.paintInlineImageXObject: case OPS.paintImageMaskXObject: push(unit, 'img', typeof a[0] === 'string' ? a[0] : ''); break;
         case OPS.constructPath: if (a[0] !== OPS.endPath && a[2]) push(a[2], 'path'); break;
       }
     }
@@ -111,11 +136,12 @@ export class Source {
       const long = t.filter(i => i.str.length > 34).reduce((s, i) => s + i.str.length, 0);
       return long < 160;
     });
+    const pics = figs.map(f => ({ ...f }));
     // Pull in short labels hugging the figure (axis ticks, callouts).
     for (const f of figs) for (let pass = 0; pass < 2; pass++) for (const t of items)
       if (t.str.length < 22 && !BULLET.test(t.str + ' ') && !/^(fig|table|plate|chart)/i.test(t.str) && !inside(f, t) && near(f, t, 9) && !items.some(o => o !== t && Math.abs(o.base - t.base) < 3 && o.x0 < t.x1 + 14 && t.x0 < o.x1 + 14 && o.str.length > 26 && !inside(f, o))) Object.assign(f, join(f, t));
-    return figs.map(f => ({ x0: Math.max(0, f.x0 - 3), y0: Math.max(0, f.y0 - 3), x1: Math.min(PW, f.x1 + 3), y1: Math.min(PH, f.y1 + 3), fig: true }))
-      .filter((f, i, all) => !all.some((g, j) => j !== i && area(g) > area(f) && inside(g, f)));
+    const outer = (f, i, all) => !all.some((g, j) => j !== i && area(g) > area(f) && inside(g, f));
+    return { pics: pics.filter(outer), figs: figs.map(f => ({ x0: Math.max(0, f.x0 - 3), y0: Math.max(0, f.y0 - 3), x1: Math.min(PW, f.x1 + 3), y1: Math.min(PH, f.y1 + 3), fig: true })).filter(outer) };
   }
 
   // The PDF's own table of contents, if it has a useful one.
@@ -139,14 +165,16 @@ export class Source {
     }
     this.bodySize = [...hist].sort((a, b) => b[1] - a[1])[0]?.[0] || 11;
     for (const [s, c] of seen) if (c >= 3) this.furniture.set(s, c);
+    if (isDeck(this.first.filter(Boolean))) { this.deck = new Deck(this); this.template = this.first.filter(p => p?.backdrop === 'img').length > 2; await this.deck.learn(this.first); }
   }
 
   async blocks(n) {
-    const r = this.first?.[n] || await this.raw(n);
-    if (this.first) delete this.first[n];
+    const read = async n => (this.first ??= [])[n] ??= await this.raw(n), r = await read(n), next = this.deck && n < this.numPages ? await read(n + 1) : null;
+    delete this.first[n];
+    if (this.deck && !r.unreadable) { r.photo = r.backdrop === 'img' && !this.template; return this.deck.blocks(r, next); }
     const whole = [{ type: 'fig', page: n, rect: { x0: 0, y0: 0, x1: r.w, y1: r.h }, aspect: r.w / r.h, whole: true }];
     let items = r.items.filter(it => !((it.y1 < r.h * 0.1 || it.y0 > r.h * 0.9) && (this.furniture.has(furn(it)) || /^[-–—\s]*(page\s*)?(\d{1,4}|[ivxl]{1,6})(\s*(of|\/)\s*\d+)?[-–—\s]*$/i.test(it.str))));
-    if (r.unreadable || !items.length && !r.figs.length) return r.chars || this.lastBackdrop === 'img' ? whole : items.length ? whole : [];
+    if (r.unreadable || !items.length && !r.figs.length) return r.chars || r.backdrop === 'img' ? whole : items.length ? whole : [];
     const inFig = it => r.figs.some(f => (it.x0 + it.x1) / 2 > f.x0 && (it.x0 + it.x1) / 2 < f.x1 && (it.y0 + it.y1) / 2 > f.y0 && (it.y0 + it.y1) / 2 < f.y1);
     items = items.filter(it => !inFig(it));
     const body = this.bodySize;

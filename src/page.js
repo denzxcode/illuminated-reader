@@ -19,13 +19,13 @@ const CJK = /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/;
 function words(runs, px) { // into measured words, each made of same-font pieces
   const out = []; let glue = false;
   for (const r of runs) {
-    const f = font(r, px);
+    const f = font(r, r.sup ? px * 0.66 : px), dy = r.sup ? Math.max(-0.2, Math.min(0.42, r.sup)) * px : 0;
     for (const part of r.t.split(/(\s+)/)) {
       if (!part) continue;
       if (/^\s+$/.test(part)) { glue = false; continue; }
       const bits = CJK.test(part) ? [...part] : [part];
       bits.forEach((t, k) => {
-        const piece = { t, f, w: measure(f, t) };
+        const piece = { t, f, w: measure(f, t), ...(dy && { dy }) };
         if (glue && !k) { const w = out.at(-1); w.p.push(piece); w.w += piece.w; } else out.push({ p: [piece], w: piece.w, tight: k > 0 });
       });
       glue = true;
@@ -86,7 +86,7 @@ export class Setter {
 
   add(blocks) {
     // The book has its own title page, so a PDF's opening page that only repeats the title is left out.
-    if (blocks[0]?.page === 1 && this.title && !blocks.some(b => b.type === 'fig')) { const t = plain(blocks.map(b => b.text).join('')); if (t.startsWith(this.title) && t.length < this.title.length + 90) return; }
+    if (blocks[0]?.page === 1 && !blocks[0].start && this.title && !blocks.some(b => b.type === 'fig')) { const t = plain(blocks.map(b => b.text).join('')); if (t.startsWith(this.title) && t.length < this.title.length + 90) return; }
     blocks.forEach(b => {
       const h = this.hold;
       if (h) {
@@ -106,8 +106,9 @@ export class Setter {
 
   set(b, next) {
     const W = frame(false).w, px = this.px, lh = px * LEAD, page = b.page;
+    if (b.start && !(b.type === 'h' && b.level === 1)) this.slide(b.start);
     if (b.type === 'fig') return this.figure(b, next);
-    if (b.type === 'h') return b.level === 1 ? this.chapter(b, next) : this.heading(b);
+    if (b.type === 'h') { if (b.level > 1) return this.heading(b); this.chapter(b, next); if (b.start) this.slide(b.start.slice(1)); return; }
     if (b.type === 'p' && /^([*•·⁂#~–—-]\s*){1,5}$/.test(b.text) && b.text.length < 12) { this.room(lh * 2.6, page); this.number(words(b.runs, px), page); this.put({ k: 'pause' }, lh * 1.7); this.lastType = 'pause'; return; }
     this.gapBefore(b);
     if (b.type === 'code') {
@@ -119,7 +120,7 @@ export class Setter {
     const small = b.type === 'cap', p = small ? px * 0.84 : px, sp = measure(font(null, p), ' ') * 1.02, l1 = p * LEAD;
     const runs = small ? b.runs.map(r => ({ ...r, i: !r.i })) : b.runs;
     let drop = null, ws; const plain = b.text.replace(/^[“"‘'(\s]+/, '');
-    if (this.opening && b.type === 'p' && !b.align && b.text.length > 90 && /^\p{Lu}/u.test(plain)) {
+    if (this.opening && b.type === 'p' && !b.align && !b.rag && b.text.length > 90 && /^\p{Lu}/u.test(plain)) {
       const letter = plain[0], size = (2 * lh + 0.65 * px) / 0.65, f = `400 ${size}px ${serif}`, r = runs.map(q => ({ ...q })); r[0].t = r[0].t.trimStart().replace(/^[“"‘'(\s]*\S/u, '');
       if (r[0].t || r[1]) {
         const lead = b.text.trimStart().slice(0, b.text.trimStart().indexOf(letter)); mctx.font = f; mctx.letterSpacing = '0px'; const m = mctx.measureText(letter), w = m.actualBoundingBoxRight + Math.max(0, m.actualBoundingBoxLeft);
@@ -130,17 +131,32 @@ export class Setter {
     }
     ws = splitLong(ws || this.number(words(runs, p), page), W - px * 2);
     if (!ws.length) return;
-    const li = b.type === 'li', hang = li ? px * 1.5 : 0, centre = b.align === 'center' || small;
+    const li = b.type === 'li', hang = li ? px * (1.5 + (b.deep || 0) * 1.3) : 0, centre = b.align === 'center' || small;
     const indent = !centre && !li && !b.tight && this.lastType === 'p' && !drop ? px * 1.25 : 0;
     const lines = breakLines(ws, W - hang - (small ? W * 0.14 : 0), sp, indent, drop);
     if (drop) { while (lines.length < drop.lines) lines.push({ ws: [], nat: 0, x: 0, W, last: true }); this.room(lh * drop.lines, page); this.put({ k: 'cap', drop, lh }, 0); }
     else if (lines.length > 1) this.room(l1 * 2, page);
     lines.forEach((l, k) => {
       this.room(k === lines.length - 2 && lines.length > 3 ? l1 * 2 : l1, page); // no lone last line on a new leaf
-      if (li && k === 0) this.put({ k: 'mark', mark: b.mark, px: p, lh: l1 }, 0);
-      this.put({ k: 'line', l: { ...l, x: l.x + hang }, sp, px: p, lh: l1, soft: small, align: centre ? 'center' : 'just' }, l1);
+      if (li && k === 0) this.put({ k: 'mark', mark: b.mark, px: p, lh: l1, x: hang - px * 1.5 }, 0);
+      this.put({ k: 'line', l: { ...l, x: l.x + hang }, sp, px: p, lh: l1, soft: small, align: centre ? 'center' : b.rag && b.text.length < 220 ? 'left' : 'just' }, l1);
     });
     this.opening = false; this.lastType = b.type;
+  }
+  // How large a slide's picture is printed: in step with its size on the slide.
+  slideFigure(b) { const all = [b, ...(b.pals || [])], W = frame(false).w - (all.length - 1) * this.px * 0.6, part = all.reduce((s, f) => s + (f.rect.x1 - f.rect.x0) / f.slide, 0), aspect = all.reduce((s, f) => s + f.aspect, 0); let w = Math.min(W, W * part * (b.math ? 1.25 : 1.9)), h = w / aspect; const max = this.H * (b.math ? 0.28 : 0.38); if (h > max) { h = max; w = h * aspect; } return [w * (b.k || 1), h * (b.k || 1)]; }
+  // Keeps a slide on one page: it moves to a new page, or its pictures shrink a little, rather than being cut in two.
+  slide(all) {
+    const W = frame(false).w, px = this.px, list = all, figs = list.filter(b => b.type === 'fig'), after = this.lastType === 'h1'; for (const b of figs) b.k = 1;
+    if (!list.length || !this.leaf) return; let tall = 0, pics = 0; const rows = (t, f, w) => Math.max(1, Math.ceil(measure(f, t) * 1.05 / w));
+    for (const b of list) {
+      if (b.type === 'fig') { const h = this.slideFigure(b)[1]; pics += h; tall += h + px * 0.9; }
+      else if (b.type === 'h') { const s = b.level === 2 ? px * 1.3 : px * 1.06; tall += rows(b.text, `700 ${s}px ${serif}`, W) * s * 1.18 + px * 1.25; }
+      else tall += rows(b.text, font(null, px), W - (b.type === 'li' ? px * (1.5 + (b.deep || 0) * 1.3) : 0)) * px * LEAD + px * 0.3;
+    }
+    const gap = this.leaf.y && !after && list[0].type !== 'h' ? px * 1.1 : 0, left = this.H - this.leaf.y - gap, fit = room => (room - tall + pics) / pics - 0.01, shrink = k => { for (const b of figs) b.k = k; };
+    if (this.leaf.y && tall > left) { if (pics && fit(left) > 0.55) shrink(fit(left)); else if (this.leaf.y > this.H * 0.3 && !after) { this.fresh(all[0].page); if (pics && tall > this.H && fit(this.H) > 0.5) shrink(fit(this.H)); return; } }
+    if (this.leaf.y) { this.leaf.y += gap; if (gap) this.lastType = 'pause'; }
   }
   // A chapter opens with a drawing: above the title, on the page facing it, or
   // with the title standing in the drawing's own sky.
@@ -172,7 +188,7 @@ export class Setter {
     }
     if (!art) { if (this.leaf.y) this.leaf.y += px * 1.4; title(0, this.leaf.y, W); this.leaf.y += px * 0.8; return; }
     // Long openings get a smaller drawing, so the text still starts on the page.
-    const max = Math.max(430, Math.min(A.tall ? 860 : 740, this.H - H - 170 - Math.min(9, Math.ceil((next?.text?.length || 300) / 60) + 1) * px * LEAD)); let w = W * (A.size || 1), h = w * A.h / A.w; if (h > max) { w *= max / h; h = max; }
+    const max = b.start ? 470 : Math.max(430, Math.min(A.tall ? 860 : 740, this.H - H - 170 - Math.min(9, Math.ceil((next?.text?.length || 300) / 60) + 1) * px * LEAD)); let w = W * (A.size || 1), h = w * A.h / A.w; if (h > max) { w *= max / h; h = max; }
     this.leaf.art = this.leaf.pic = true; this.put({ k: 'art', n, x: (W - w) / 2, w }, h); title(0, this.leaf.y + px * 1.5, W); this.leaf.y += px * 0.95;
   }
   heading(b) {
@@ -184,20 +200,21 @@ export class Setter {
   }
   gapBefore(b) {
     if (!this.leaf?.y) return; const px = this.px, l = this.lastType;
-    this.leaf.y += b.type === 'cap' ? px * 0.1 : l === 'cap' || l === 'fig' ? px * 0.8 : b.tight || l === 'h1' || l === 'h' || l === 'pause' ? 0 : b.type !== l ? px * 0.4 : b.type === 'li' ? px * 0.14 : b.align ? px * 0.3 : 0;
+    this.leaf.y += b.type === 'cap' ? px * 0.1 : l === 'cap' || l === 'fig' ? px * 0.8 : l === 'h1' || l === 'h' || l === 'pause' ? 0 : b.rag ? px * 0.2 : b.tight ? 0 : b.type !== l ? px * 0.4 : b.type === 'li' ? px * 0.14 : b.align ? px * 0.3 : 0;
   }
   figure(b, next) {
     const W = frame(false).w, H = this.H;
     const cap = next?.type === 'cap' ? this.px * 1.3 * Math.ceil(next.text.length / 60) + 10 : 0;
     if (b.whole) { this.fresh(b.page); const w = Math.min(W, H * b.aspect), h = w / b.aspect; this.put({ k: 'fig', fig: b, x: (W - w) / 2, w, h }, h); this.leaf.y = H; this.leaf.bare = true; this.lastType = 'fig'; return; }
     const pt = b.rect.x1 - b.rect.x0; // never blow a small figure up past 2.7x its printed size at body scale
-    let w = Math.min(W, pt * (b.plain ? 3.5 : 5.4)), h = w / b.aspect; const max = H * 0.8 - cap; if (h > max) { h = max; w = h * b.aspect; }
+    let w = Math.min(W, pt * (b.plain ? 3.5 : 5.4)), h = w / b.aspect; if (b.slide) [w, h] = this.slideFigure(b); const max = H * 0.8 - cap; if (h > max) { h = max; w = h * b.aspect; }
     const gap = this.leaf?.y ? this.px * 0.6 : 0, need = h + cap;
-    if (this.leaf && this.leaf.y + gap + need > H) { const left = H - this.leaf.y - gap - cap; if (left > h * 0.72) { h = left; w = h * b.aspect; } else this.fresh(b.page); }
+    if (this.leaf && this.leaf.y + gap + need > H) { const left = H - this.leaf.y - gap - cap; if (left > h * 0.72) { h = left; w = h * b.aspect; } else this.fresh(b.page); if (b.pals && h < this.slideFigure(b)[1]) w = this.slideFigure(b)[0] * h / this.slideFigure(b)[1]; }
     if (!this.leaf) this.fresh(b.page);
     if (this.leaf.y) this.leaf.y += gap;
     this.leaf.pageEnd = Math.max(this.leaf.pageEnd, b.page);
-    this.put({ k: 'fig', fig: b, x: (W - w) / 2, w, h }, h + this.px * 0.3); this.lastType = 'fig';
+    if (b.pals) { const gap = this.px * 0.6, all = [b, ...b.pals]; let x = (W - w - gap * b.pals.length) / 2; all.forEach((f, i) => { this.put({ k: 'fig', fig: f, x, w: h * f.aspect, h }, i < b.pals.length ? 0 : h + this.px * 0.3); x += h * f.aspect + gap; }); }
+    else this.put({ k: 'fig', fig: b, x: (W - w) / 2, w, h }, h + this.px * 0.3); this.lastType = 'fig';
   }
 }
 
@@ -224,16 +241,19 @@ export function wordsOn(leaf, index) {
 // A break in the text: three spaced asterisks.
 function pause(g, x, y, col) { g.fillStyle = col; g.textAlign = 'center'; g.font = `400 40px ${serif}`; for (const d of [-62, 0, 62]) g.fillText('*', x + d, y + 14); }
 // Prints part of a PDF page in the book's own ink: greys only, and turned to
-// light-on-dark for black paper unless it is a photograph.
-export function inked(src, sx, sy, sw, sh, w, h, dark, grey = true) {
+// light-on-dark for black paper unless it is a photograph. What is already light
+// on dark stays that way on black paper, and formulas turn to suit the paper.
+export function inked(src, sx, sy, sw, sh, w, h, dark, grey = true, fig = {}) {
   const c = document.createElement('canvas'); c.width = Math.max(1, Math.round(w)); c.height = Math.max(1, Math.round(h)); const g = c.getContext('2d', { willReadFrequently: true });
   g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
-  if (!dark && !grey) return { c, photo: false }; const im = g.getImageData(0, 0, c.width, c.height), d = im.data; let mid = 0, n = 0;
-  for (let i = 0; i < d.length; i += 4 * 37) { const v = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11; n++; if (v > 40 && v < 225) mid++; } const photo = mid / n > 0.5;
+  if (!dark && !grey) return { c, photo: false, black: false }; const im = g.getImageData(0, 0, c.width, c.height), d = im.data; let mid = 0, n = 0;
+  for (let i = 0; i < d.length; i += 4 * 37) { const v = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11; n++; if (v > 40 && v < 225) mid++; } 
+  const edge = [], at = (x, y) => { const i = (y * c.width + x) * 4; edge.push(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11); }; for (let k = 0; k < 64; k++) { const x = Math.floor(k / 64 * c.width), y = Math.floor(k / 64 * c.height); at(x, 0); at(x, c.height - 1); at(0, y); at(c.width - 1, y); }
+  const rim = edge.sort((a, b) => a - b)[128], black = rim < 90, photo = mid / n > (fig.raster ? 0.3 : 0.5) || !!fig.raster && !black && rim < 200, flip = dark ? !black : black && !!fig.math;
   for (let i = 0; i < d.length; i += 4) {
     const v = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
-    if (grey) d[i] = d[i + 1] = d[i + 2] = dark && !photo ? 255 - v : v;
-    else if (!photo) { const k = 255 - 2 * v; d[i] += k; d[i + 1] += k; d[i + 2] += k; } // flip lightness, keep the hue
+    if (grey) { const u = black && !fig.raster ? Math.max(d[i], d[i + 1], d[i + 2]) : v; d[i] = d[i + 1] = d[i + 2] = flip && !photo ? 255 - u : u; }
+    else if (!photo && flip) { const k = 255 - 2 * v; d[i] += k; d[i + 1] += k; d[i + 2] += k; } // flip lightness, keep the hue
   }
   g.putImageData(im, 0, 0); return { c, photo };
 }
@@ -241,8 +261,8 @@ function print(g, art, x, y, w, h, dark) { g.save(); g.globalCompositeOperation 
 async function drawFigure(g, src, f, x, y, w, h, dark, k) {
   const page = await src.pdf.getPage(f.page), pw = page.getViewport({ scale: 1 }).width;
   const need = Math.min(4000, Math.ceil(pw * (w * k * 1.1) / (f.rect.x1 - f.rect.x0) / 500) * 500);
-  const c = await src.render(f.page, need), q = c.width / pw;
-  print(g, inked(c, f.rect.x0 * q, f.rect.y0 * q, (f.rect.x1 - f.rect.x0) * q, (f.rect.y1 - f.rect.y0) * q, w * k, h * k, dark), x, y, w, h, dark);
+  const c = await src.render(f.page, need, f.hide), q = c.width / pw;
+  print(g, inked(c, f.rect.x0 * q, f.rect.y0 * q, (f.rect.x1 - f.rect.x0) * q, (f.rect.y1 - f.rect.y0) * q, w * k, h * k, dark, true, f), x, y, w, h, dark);
 }
 const spaced = (g, t, x, y, f, ls, align) => { g.font = f; g.letterSpacing = ls + 'px'; g.textAlign = 'left'; const w = g.measureText(t).width - ls; g.fillText(t, align === 'center' ? x - w / 2 : align === 'right' ? x - w : x, y); g.letterSpacing = '0px'; };
 const clip = (t, f, ls, W) => { if (measure(f, t, ls) <= W) return t; while (t.length > 4 && measure(f, t + '…', ls) > W) t = t.slice(0, -1); return t.trimEnd() + '…'; };
@@ -255,18 +275,18 @@ export async function paintLeaf(g, leaf, { index, paper, src, title, theme = 'li
     const y = f.y + it.y;
     if (it.k === 'line') {
       const at = place(it, f.x, f.w), base = y + it.lh * 0.72; g.fillStyle = it.soft ? ink.soft : ink.ink; g.textAlign = 'left';
-      it.l.ws.forEach((w, i) => { let X = at[i]; for (const p of w.p) { g.font = p.f; g.letterSpacing = (p.ls || 0) + 'px'; g.fillText(p.t, X, base); X += p.w; } }); g.letterSpacing = '0px';
+      it.l.ws.forEach((w, i) => { let X = at[i]; for (const p of w.p) { g.font = p.f; g.letterSpacing = (p.ls || 0) + 'px'; g.fillText(p.t, X, base - (p.dy || 0)); X += p.w; } }); g.letterSpacing = '0px';
     } else if (it.k === 'cap') { const d = it.drop; g.fillStyle = ink.ink; g.textAlign = 'left'; g.font = d.f; g.fillText(d.letter, f.x + d.dx, y + d.base); if (d.lead) { g.font = font(null, it.lh / LEAD); g.textAlign = 'right'; g.fillText(d.lead, f.x + d.dx - 4, y + it.lh * 0.72); } }
     else if (it.k === 'art') await drawArt(g, it.n, f.x + it.x, y, it.w, dark, it.clear);
     else if (it.k === 'pause') pause(g, f.x + f.w / 2, y + 30, ink.soft);
     else if (it.k === 'mark') {
-      g.fillStyle = ink.ink; if (/[\dA-Za-z]/.test(it.mark)) { g.font = font(null, it.px); g.textAlign = 'right'; g.fillText(it.mark, f.x + it.px * 1.24, y + it.lh * 0.72); }
-      else { g.beginPath(); g.arc(f.x + it.px * 0.86, y + it.lh * 0.5, it.px * 0.095, 0, 7); g.fill(); }
+      g.fillStyle = ink.ink; if (/[\dA-Za-z]/.test(it.mark)) { g.font = font(null, it.px); g.textAlign = 'right'; g.fillText(it.mark, f.x + (it.x || 0) + it.px * 1.24, y + it.lh * 0.72); }
+      else { g.beginPath(); g.arc(f.x + (it.x || 0) + it.px * 0.86, y + it.lh * 0.5, it.px * 0.095, 0, 7); g.fill(); }
     } else if (it.k === 'fig') await drawFigure(g, src, it.fig, f.x + it.x, y, it.w, it.h, dark, k);
   }
   if (leaf.plate) return;
   g.fillStyle = ink.soft; const small = `400 25px ${serif}`;
-  if (!leaf.art && !leaf.bare) spaced(g, clip((verso ? title : leaf.run || title).toUpperCase(), small, 4.4, 860), f.x + f.w / 2, 126, small, 4.4, 'center');
+  if (!leaf.art && !leaf.bare) { const name = verso ? title : leaf.run || title; spaced(g, clip((measure(small, name.toUpperCase(), 4.4) > 860 ? name.split(': ')[0] : name).toUpperCase(), small, 4.4, 860), f.x + f.w / 2, 126, small, 4.4, 'center'); }
   g.font = `400 32px ${serif}`; g.textAlign = 'center'; g.fillText(String(index + 1), f.x + f.w / 2, PH - 112);
 }
 

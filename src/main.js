@@ -121,8 +121,8 @@ async function swapBook(src, name, id, kept) {
   try {
     await still(); if (doc) flush();
     const old = doc, title = (src.info.Title || '').trim(), rec = await store.get(id) || { id, marks: [], ribbon: null, place: null };
-    const nice = !title || /\.(docx?|pdf|tex|indd|html?)$|^(untitled|microsoft word|about:blank)/i.test(title) ? name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() : title;
-    const d = { src, id, rec, title: nice || 'Untitled', author: (src.info.Author || '').trim(), pages: [], set: null, copying: true, name }; d.set = new Setter(scale(), d.title);
+    const nice = !title || /\.(docx?|pptx?|key|odp|pdf|tex|indd|html?)$|^(untitled|microsoft word|powerpoint|slide 1$|about:blank)/i.test(title) ? src.deck?.title || name.replace(/\.pdf$/i, '').replace(/[_-]+/g, ' ').trim() : title;
+    const d = { src, id, rec, title: nice || 'Untitled', author: (src.info.Author || '').trim(), pages: [], set: null, copying: true, name }; src.named = d.title; d.set = new Setter(scale(), d.title);
     Object.assign(rec, { title: d.title, author: d.author, name, pages: src.numPages, at: Date.now() });
     clearPages(undefined, 4000); hands.clear(true);
     book.openTarget = 0; stage.setFocus(false); spread = -1; doc = d; hud();
