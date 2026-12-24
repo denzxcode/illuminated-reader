@@ -1,58 +1,148 @@
-// node test/check.mjs  (needs `npm run dev -- --port 5199` running)
+// node test/check.mjs [part of a name, or several: "undo|shelf"]   (needs `npm run dev -- --port 5199` running)
 // End-to-end checks in headless Edge. Scenarios run side by side in separate pages.
 import { chromium } from 'playwright-core';
 const url = process.env.URL || 'http://localhost:5199/', only = process.argv[2];
 const b = await chromium.launch({ channel: 'msedge', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] });
-const settled = () => window.__reader?.s && !__reader.s.copying && __reader.s.spread >= 0 && !__reader.book.busy && __reader.s.pending === 0;
+const settled = () => window.__reader?.s && !__reader.s.copying && __reader.s.spread >= 0 && !__reader.book.busy && __reader.s.pending === 0 && !__reader.app.loading;
 const slow = () => { window.__lag = 450; const s = __reader.s.doc.src, f = s.blocks.bind(s); s.blocks = async n => { await new Promise(r => setTimeout(r, window.__lag)); return f(n); }; };
 const isDoc = n => window.__reader?.s?.doc.src.numPages === n;
+const at = p => p.evaluate(() => __reader.s.spread);
+const ready = p => p.waitForFunction(settled, null, { timeout: 30000 });
+const layouts = async p => { await ready(p); await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForFunction(isDoc, 20); };
+// Where a point of the open book is on screen: x and z in the book's own units.
+const spot = (p, x, z) => p.evaluate(([x, z]) => { const { stage, book } = __reader, v = book.group.position.clone().set(x, book.root, z).project(stage.camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, [x, z]);
+// The middle of the nth word on a page, on screen, in the reading view.
+const wordAt = (p, page, n) => p.evaluate(([page, n]) => { const { stage, book, hands } = __reader, w = hands.wordsAt(page)[n], m = page % 2 ? book.leftPage : book.rightPage, u = (w.x + w.w / 2) / 1400, pos = m.pos.array, N = pos.length / 3, W = Math.abs(pos[(N - 1) * 3]), x = (page % 2 ? u - 1 : u) * W, v = book.group.position.clone().set(x, book.root, ((w.y + w.h / 2) / 1948 - 0.5) * pos[(N - 1) * 3 + 2] * 2).project(stage.camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, [page, n]);
+const drag = async (p, a, z, up = true) => { await p.mouse.move(...a); await p.mouse.down(); await p.mouse.move((a[0] + z[0]) / 2, (a[1] + z[1]) / 2, { steps: 6 }); await p.mouse.move(...z, { steps: 6 }); await p.waitForTimeout(300); if (up) await p.mouse.up(); };
+const find = async (p, q) => { if (await p.isHidden('#seek')) await p.click('#find'); await p.fill('#q', q); await p.waitForTimeout(450); return p.textContent('#list p'); };
 const tests = {
   async 'keys pressed while a book is loading do not hang it'(p, ok) {
     await p.waitForFunction(() => window.__reader); for (let i = 0; i < 12; i++) { await p.keyboard.press('ArrowRight'); await p.waitForTimeout(120); }
-    await p.waitForFunction(settled, null, { timeout: 15000 }); ok(await p.evaluate(() => __reader.s.leaves.length >= 8), 'whole sample copied');
+    await p.waitForFunction(settled, null, { timeout: 15000 }); ok(await p.evaluate(() => __reader.s.leaves.length >= 8 && __reader.s.pages.length === 12), 'whole sample copied');
     await p.evaluate(() => { const old = __reader.s.doc, t = setInterval(() => { if (__reader.s.doc !== old) { __reader.go(1); if (++n > 20) clearInterval(t); } }, 5); let n = 0; }); // press the instant the new book exists
     await p.setInputFiles('#file', 'test/layouts.pdf');
     await p.waitForFunction(isDoc, 20, { timeout: 15000 }); await p.waitForFunction(settled, null, { timeout: 25000 });
   },
   async 'opening a second PDF during the first ends on the second'(p, ok) {
-    await p.waitForFunction(settled); await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForTimeout(250); await p.setInputFiles('#file', 'public/sample.pdf');
-    await p.waitForTimeout(3000); await p.waitForFunction(settled, null, { timeout: 25000 }); ok(await p.evaluate(isDoc, 8), 'second file is showing'); ok(await p.evaluate(() => __reader.s.spread === 0), 'opened at its title page');
+    await ready(p); await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForTimeout(250); await p.setInputFiles('#file', 'public/sample.pdf');
+    await p.waitForTimeout(3000); await p.waitForFunction(settled, null, { timeout: 25000 }); ok(await p.evaluate(isDoc, 12), 'second file is showing'); ok(await at(p) === 0, 'opened at its title page');
   },
   async 'turning a phone mid-copy does not block page turns'(p, ok) {
-    await p.waitForFunction(settled); await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForFunction(isDoc, 20); await p.evaluate(slow); await p.waitForFunction(() => __reader.s.spread === 0 && !__reader.book.busy);
+    await layouts(p); await p.evaluate(slow); await p.waitForFunction(() => __reader.s.spread === 0 && !__reader.book.busy);
     await p.setViewportSize({ width: 420, height: 860 }); await p.waitForTimeout(700); const copying = await p.evaluate(() => __reader.s.copying); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(1500);
-    ok(copying, 'still copying'); ok(await p.evaluate(() => __reader.s.spread === 1), 'page turned while copying');
+    ok(copying, 'still copying'); ok(await at(p) === 1, 'page turned while copying');
   },
   async 'switching view mid-copy keeps your place'(p, ok) {
-    await p.waitForFunction(settled); await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForFunction(isDoc, 20); await p.evaluate(slow); await p.evaluate(() => { window.__lag = 6000; }); await p.waitForFunction(() => __reader.s.spread === 0 && !__reader.book.busy);
+    await layouts(p); await p.evaluate(slow); await p.evaluate(() => { window.__lag = 6000; }); await p.waitForFunction(() => __reader.s.spread === 0 && !__reader.book.busy);
     await p.click('[data-mode=original]'); await p.waitForTimeout(400); for (let i = 0; i < 6; i++) { await p.keyboard.press('ArrowRight'); await p.waitForTimeout(350); }
-    await p.waitForFunction(() => __reader.s.pending === 0 && !__reader.book.busy); const at = await p.evaluate(() => __reader.s.spread); ok(await p.evaluate(() => __reader.s.copying), 'still copying'); await p.click('[data-mode=illuminated]'); await p.waitForTimeout(700);
-    const s = await p.evaluate(() => ({ m: __reader.s.mode, s: __reader.s.spread })); ok(s.m === 'original' && s.s === at, `stayed at spread ${at}, got ${s.m} ${s.s}`);
-    await p.evaluate(() => { window.__lag = 0; }); await p.waitForFunction(() => !__reader.s.copying, null, { timeout: 20000 }); await p.click('[data-mode=illuminated]'); await p.waitForTimeout(900); ok(await p.evaluate(() => { const q = __reader.s, l = q.leaves[2 * q.spread - 2]; return q.mode === 'illuminated' && Math.abs(l.page - 11) <= 2; }), 'lands on the same PDF page once copied');
+    await p.waitForFunction(() => __reader.s.pending === 0 && !__reader.book.busy); const was = await at(p); ok(await p.evaluate(() => __reader.s.copying), 'still copying'); await p.click('[data-mode=book]'); await p.waitForTimeout(700);
+    const s = await p.evaluate(() => ({ m: __reader.s.mode, s: __reader.s.spread })); ok(s.m === 'original' && s.s === was, `stayed at spread ${was}, got ${s.m} ${s.s}`);
+    await p.evaluate(() => { window.__lag = 0; }); await p.waitForFunction(() => !__reader.s.copying, null, { timeout: 20000 }); await p.click('[data-mode=book]'); await p.waitForTimeout(900); ok(await p.evaluate(() => { const q = __reader.s, l = q.leaves[2 * q.spread - 2]; return q.mode === 'book' && Math.abs(l.page - 11) <= 2; }), 'lands on the same PDF page once copied');
   },
-  async 'every leaf of both books paints inside its frame'(p, ok) {
-    await p.waitForFunction(settled); await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForFunction(isDoc, 20); await p.waitForFunction(settled, null, { timeout: 25000 });
-    ok(await p.evaluate(() => __reader.s.leaves.every(l => l.items.every(i => i.y >= 0 && i.y + (i.lh || i.h || 0) <= 1540 && (i.k !== 'line' || i.l.x + i.l.nat <= 1006 || i.l.nat <= i.l.W * 1.06)))), 'no line leaves the text frame');
-    ok(await p.evaluate(async () => { for (let i = 0; i < __reader.s.total; i++) { const f = await __reader.face(i), g = f.map.image.getContext('2d'), d = g.getImageData(100, 100, 1200, 1740).data; let dark = 0; for (let k = 0; k < d.length; k += 16) if (d[k] < 110 && d[k + 2] < 110) dark++; if (dark < 300) return false; } return true; }), 'no blank leaves');
+  async 'every page of both books paints inside its frame, on white and on black'(p, ok) {
+    await layouts(p); await p.waitForFunction(settled, null, { timeout: 25000 });
+    const out = await p.evaluate(async () => { const { frame } = await import('/src/page.js'), f = frame(false); return __reader.s.leaves.flatMap((l, n) => l.items.filter(i => !(i.y >= 0 && i.y + (i.lh || i.h || 0) <= f.h + 4 && (i.k !== 'line' || i.l.x + i.l.nat <= f.w + 6 || i.l.nat <= i.l.W * 1.06))).map(i => `${n + 1}:${i.k}`)); }); ok(!out.length, 'outside the text frame: ' + out.slice(0, 5));
+    for (const theme of ['light', 'dark']) for (const mode of ['book', 'original']) {
+      await p.evaluate(([t, m]) => { __reader.setTheme(t); __reader.setMode(m); }, [theme, mode]); await p.waitForFunction(([t, m]) => __reader.s.theme === t && __reader.s.mode === m, [theme, mode]); await ready(p);
+      const empty = await p.evaluate(async dark => { const bad = [], s = __reader.s, n = s.mode === 'book' ? s.leaves.length : s.doc.src.numPages; for (let i = 0; i < s.total; i++) { if (i > n && i < s.total - 1) continue; /* the one page left empty before the end */ const f = await __reader.face(i), d = f.map.image.getContext('2d').getImageData(100, 100, 1200, 1740).data; let ink = 0; for (let k = 0; k < d.length; k += 16) if (dark ? d[k] > 150 : d[k] < 110 && d[k + 2] < 110) ink++; if (ink < 300) bad.push(i); } return bad; }, theme === 'dark'); ok(!empty.length, `${theme} ${mode}: nothing printed on ${empty}`);
+    }
   },
-  async 'the desk is lit on a phone as well as on a laptop'(p, ok) {
-    for (const [width, height] of [[390, 844], [1280, 760]]) {
-      await p.setViewportSize({ width, height }); await p.waitForFunction(settled); await p.waitForTimeout(2500); const png = (await p.screenshot()).toString('base64');
-      const lum = await p.evaluate(async d => { const i = new Image(); i.src = 'data:image/png;base64,' + d; await i.decode(); const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.drawImage(i, 0, 0, 64, 64); const q = g.getImageData(0, 0, 64, 56).data; let t = 0; for (let k = 0; k < q.length; k += 4) t += q[k]; return t / (q.length / 4); }, png); ok(lum > 45, `${width}px wide: brightness ${lum.toFixed(0)}`);
+  async 'both rooms are lit on a phone as well as on a laptop'(p, ok) {
+    await ready(p); for (const [theme, lo, hi] of [['light', 120, 245], ['dark', 12, 80]]) for (const [width, height] of [[390, 844], [1280, 760]]) {
+      await p.evaluate(t => __reader.setTheme(t), theme); await p.waitForFunction(t => __reader.s.theme === t, theme); await p.setViewportSize({ width, height }); await ready(p); await p.waitForTimeout(2000); const png = (await p.screenshot()).toString('base64');
+      const lum = await p.evaluate(async d => { const i = new Image(); i.src = 'data:image/png;base64,' + d; await i.decode(); const c = document.createElement('canvas'); c.width = c.height = 64; const g = c.getContext('2d'); g.drawImage(i, 0, 0, 64, 64); const q = g.getImageData(0, 0, 64, 56).data; let t = 0; for (let k = 0; k < q.length; k += 4) t += q[k]; return t / (q.length / 4); }, png); ok(lum > lo && lum < hi, `${theme}, ${width}px wide: brightness ${lum.toFixed(0)}`);
     }
   },
   async 'broken files explain themselves and leave the book alone'(p, ok) {
-    await p.waitForFunction(settled); await p.setInputFiles('#file', { name: 'x.pdf', mimeType: 'application/pdf', buffer: Buffer.from('nope') }); await p.waitForTimeout(900);
-    ok((await p.textContent('#notice')).includes('could not be read'), 'message shown'); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(1900); ok(await p.evaluate(() => __reader.s.spread === 1), 'old book still turns');
+    await ready(p); await p.setInputFiles('#file', { name: 'x.pdf', mimeType: 'application/pdf', buffer: Buffer.from('nope') }); await p.waitForTimeout(900);
+    ok((await p.textContent('#notice')).includes('could not be read'), 'message shown'); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(1900); ok(await at(p) === 1, 'old book still turns');
+  },
+  async 'a page follows the hand, falls back if let go early, and turns if carried over'(p, ok) {
+    await p.setViewportSize({ width: 1100, height: 700 }); await ready(p); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(500); await ready(p); await p.waitForTimeout(1500); const E = await p.evaluate(() => Math.abs(__reader.book.rightPage.pos.array.at(-3)));
+    const from = await spot(p, E * 0.95, 0.3), near = await spot(p, E * 0.6, 0.3), far = await spot(p, -E * 0.6, 0.3);
+    await drag(p, from, near, false); await p.waitForTimeout(500); const gap = await p.evaluate(x => { const { book, stage } = __reader, f = book.flights[0]; if (!f) return 999; const a = f.leaf.pos.array, R = a.length / 3, cols = __reader.book.rightPage.front.geometry.attributes.uv.array; let N = 1; while (cols[N * 2 + 1] === cols[1]) N++; let best = 1e9; for (let j = N - 1; j < R; j += N) { const v = book.group.position.clone().set(a[j * 3], a[j * 3 + 1], a[j * 3 + 2]).project(stage.camera); best = Math.min(best, Math.abs((v.x + 1) / 2 * innerWidth - x)); } return best; }, near[0]); ok(gap < 60, `page edge is ${gap.toFixed(0)}px from the pointer`);
+    await p.waitForTimeout(200); await p.mouse.up(); await p.waitForTimeout(1500); ok(await at(p) === 1 && await p.evaluate(() => !__reader.book.busy && !__reader.s.pending), 'let go early: back where it was');
+    await drag(p, from, far); await p.waitForTimeout(1500); ok(await at(p) === 2, 'carried over: turned'); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(1800); ok(await at(p) === 3, 'keys still work afterwards');
+    await p.mouse.move(...await spot(p, -E * 0.95, 0.3)); await p.mouse.down(); await p.mouse.up(); await p.waitForTimeout(1800); ok(await at(p) === 2, 'clicking the left edge turns back');
+  },
+  async 'find reaches every match in both views'(p, ok) {
+    await ready(p); const a = await find(p, 'fox'); ok(a.startsWith('9 '), 'book view: ' + a); ok((await find(p, 'a wily stratagem')).startsWith('1 '), 'a phrase across words'); ok((await find(p, 'stra tagem')).startsWith('Not'), 'a space in the search is a space in the book');
+    await find(p, 'pitcher'); await p.click('#list .hit'); await p.waitForTimeout(2500); ok(await p.isHidden('#side'), 'panel out of the way on a small screen'); await p.click('#find'); ok(await p.isVisible('#side'), 'one tap brings it back'); ok(await p.evaluate(() => { const s = __reader.s, l = [2 * s.spread - 1, 2 * s.spread].map(i => s.leaves[i - 1]); return l.some(l => l?.items.some(i => i.k === 'line' && /pitcher/i.test(i.l.ws.map(w => w.p.map(q => q.t).join('')).join(' ')))); }), 'book opened where the word is');
+    await p.click('[data-mode=original]'); await p.waitForTimeout(1500); ok((await find(p, 'fox')).startsWith('9 '), 'original view'); await p.click('#list .hit'); await p.waitForTimeout(2500); ok(await at(p) === 1, 'original page 2 opened'); ok(await p.evaluate(() => !!__reader.app.readyFace(2).over), 'match is marked on the page');
+  },
+  async 'highlights and pen lines survive a new text size, the other view and a reload'(p, ok) {
+    await p.setViewportSize({ width: 1300, height: 800 }); await ready(p); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(400); await ready(p); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(600); await ready(p); await p.click('#focus'); await p.waitForTimeout(2600);
+    await drag(p, await wordAt(p, 3, 12), await wordAt(p, 3, 17)); const want = await p.evaluate(() => __reader.hands.wordsAt(3).slice(12, 18).map(w => w.t).join(' ')); await p.click('#hl'); const say = await p.evaluate(() => __reader.s.doc.rec.marks[0]?.say); ok(say === want, `marked "${say}", wanted "${want}"`);
+    await p.click('#markup'); const a = await wordAt(p, 3, 20); await drag(p, a, [a[0] + 60, a[1] + 30]); ok(await p.evaluate(() => __reader.s.doc.rec.marks.length === 2), 'pen line kept'); await p.click('#undo'); ok(await p.evaluate(() => __reader.s.doc.rec.marks.length === 1), 'undo'); await drag(p, a, [a[0] + 60, a[1] + 30]); await p.click('#markup');
+    const shown = () => p.evaluate(() => { const { hands, s } = __reader, r = hands.locate(s.doc.rec.marks[0]); if (!r) return ''; const n = s.mode === 'book' ? s.leaves.length : s.doc.src.numPages; for (let i = 1; i <= n; i++) { const w = hands.wordsAt(i).filter(w => w.id >= r[0] && w.id <= r[1]); if (w.length) return w.map(w => w.t).join(' '); } return ''; });
+    await p.evaluate(() => __reader.setSize(1.45)); await p.waitForTimeout(1200); ok(await shown() === want, 'larger text: ' + await shown()); await p.click('[data-mode=original]'); await p.waitForTimeout(1500); ok((await shown()).replace(/\s/g, '') === want.replace(/\s/g, ''), 'original view: ' + await shown());
+    await p.waitForTimeout(700); await p.reload(); await ready(p); ok(await p.evaluate(() => __reader.s.doc.rec.marks.length === 2 && __reader.s.mode === 'original'), 'still there after a reload, in the same view'); ok(await shown() !== '', 'and still on the page');
+  },
+  async 'the shelf remembers books, places and the ribbon, and can undo a removal'(p, ok) {
+    await layouts(p); await p.waitForFunction(settled, null, { timeout: 25000 }); await p.evaluate(() => __reader.goTo(9)); await p.waitForTimeout(700); await ready(p); await p.click('#contents'); await p.click('.ribbon button:last-child'); await p.click('#close'); await p.waitForTimeout(800); const was = await at(p);
+    await p.reload(); await p.waitForFunction(isDoc, 20, { timeout: 25000 }); await ready(p); ok(await at(p) === was, `reopened at spread ${await at(p)}, was ${was}`); ok(await p.evaluate(() => !!__reader.s.doc.rec.ribbon), 'ribbon kept');
+    await p.click('#shelfbtn'); await p.waitForSelector('#books li:nth-child(2)'); await p.click('#books li:nth-child(2) .book'); await p.waitForFunction(isDoc, 12, { timeout: 20000 }); await ready(p);
+    await p.click('#shelfbtn'); await p.waitForSelector('.remove'); await p.click('.remove'); ok(await p.locator('#books li').count() === 1, 'removed from the shelf'); await p.click('#shelfnote button'); await p.waitForTimeout(400); ok(await p.locator('#books li').count() === 2, 'undo puts it back');
+    await p.click('.remove'); await p.waitForTimeout(7600); ok(await p.evaluate(async () => (await __reader.store.list()).length === 1), 'gone for good afterwards');
+  },
+  async 'changing the paper keeps the page and changes the whole room'(p, ok) {
+    await ready(p); await p.evaluate(() => __reader.goTo(6)); await p.waitForTimeout(700); await ready(p); const was = await at(p); await p.click('#type summary'); await p.click('[data-theme-set=dark]'); await p.waitForFunction(() => __reader.s.theme === 'dark'); await ready(p);
+    ok(await at(p) === was, 'same page'); ok(await p.evaluate(() => document.documentElement.dataset.theme === 'dark' && __reader.book.theme === 'dark' && __reader.book.rightPage.front.face.theme === 'dark'), 'page, book and interface all black'); await p.reload(); await ready(p); ok(await p.evaluate(() => __reader.s.theme === 'dark'), 'remembered');
+  },
+  async 'a second finger cancels what the first one started'(p, ok) {
+    await p.setViewportSize({ width: 1300, height: 800 }); await ready(p); await p.evaluate(() => __reader.goTo(3)); await p.waitForTimeout(700); await ready(p); await p.click('#focus'); await p.waitForTimeout(2600); await p.click('#markup');
+    const c = await p.context().newCDPSession(p), [x, y] = await wordAt(p, 3, 20), pts = (...l) => l.map(([x, y], id) => ({ x, y, id })), touch = (type, ...l) => c.send('Input.dispatchTouchEvent', { type, touchPoints: pts(...l) });
+    const pinch = async () => { await touch('touchStart', [x, y]); await p.waitForTimeout(60); await touch('touchStart', [x, y], [x + 120, y + 40]); for (const i of [1, 2, 3, 4, 3, 2, 1, 0]) await touch('touchMove', [x - i * 4, y], [x + 120 + i * 4, y + 40]); /* out and back, so the page ends where it was */ await touch('touchEnd'); await p.waitForTimeout(200); }, count = () => p.evaluate(() => __reader.s.doc.rec.marks.length);
+    for (const t of ['pen', 'light']) { await p.click(`[data-pen=${t}]`); await pinch(); ok(await count() === 0, `${t}: pinching left ${await count()} marks`); }
+    await p.click('[data-pen=pen]'); await touch('touchStart', [x, y]); await touch('touchMove', [x + 20, y + 10]); await touch('touchMove', [x + 40, y + 14]); await touch('touchEnd'); await p.waitForTimeout(200); ok(await count() === 1, 'one finger still draws');
+    await p.click('[data-pen=erase]'); await pinch(); ok(await count() === 1, 'pinching with the eraser rubs nothing out'); await touch('touchStart', [x + 20, y + 10]); await p.waitForTimeout(60); await touch('touchEnd'); await p.waitForTimeout(200); ok(await count() === 0, 'a tap with the eraser does');
+  },
+  async 'undo never brings marks from one book into another'(p, ok) {
+    await p.setViewportSize({ width: 1300, height: 800 }); await ready(p); await p.evaluate(() => __reader.goTo(3)); await p.waitForTimeout(700); await ready(p); await p.click('#focus'); await p.waitForTimeout(2600); await p.click('#markup');
+    const a = await wordAt(p, 3, 20); await drag(p, a, [a[0] + 60, a[1] + 20]); await p.click('[data-pen=erase]'); await drag(p, a, [a[0] + 60, a[1] + 20]); ok(await p.evaluate(() => __reader.s.doc.rec.marks.length === 0), 'rubbed out');
+    await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForFunction(isDoc, 20); await ready(p); await p.keyboard.press('Control+z'); await p.waitForTimeout(200); ok(await p.evaluate(() => __reader.s.doc.rec.marks.length === 0), 'the new book has no marks');
+  },
+  async 'a removed book comes back if it is opened again, and closing the page finishes a removal'(p, ok) {
+    const kept = () => p.evaluate(async () => (await __reader.store.list()).filter(r => r.id !== 'sample').length);
+    await layouts(p); await ready(p); await p.evaluate(() => __reader.app.openShelved('sample')); await p.waitForFunction(isDoc, 12, { timeout: 20000 }); await ready(p);
+    await p.click('#shelfbtn'); await p.click('.remove'); await p.click('#shelfclose'); await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForFunction(isDoc, 20); await ready(p); await p.waitForTimeout(7600); ok(await kept() === 1, 'opened again: still on the shelf');
+    ok(await p.evaluate(async () => !!await __reader.store.file(__reader.s.doc.id)), 'and its file is still there');
+    await p.evaluate(() => __reader.app.openShelved('sample')); await p.waitForFunction(isDoc, 12, { timeout: 20000 }); await ready(p); await p.click('#shelfbtn'); await p.click('.remove'); await p.reload(); await ready(p); ok(await kept() === 0, 'removed, then the page closed at once: gone');
+  },
+  async 'contents offers a chapter only once it is set'(p, ok) {
+    const { PDFDocument, PDFName, PDFHexString } = await import('pdf-lib'), { readFileSync } = await import('node:fs'), d = await PDFDocument.load(readFileSync('test/layouts.pdf')), x = d.context, top = x.nextRef(), at = [1, 8, 14, 19], refs = at.map(() => x.nextRef());
+    at.forEach((n, i) => x.assign(refs[i], x.obj({ Title: PDFHexString.fromText('Part ' + n), Parent: top, Dest: [d.getPage(n - 1).ref, 'Fit'], ...(i ? { Prev: refs[i - 1] } : {}), ...(i < 3 ? { Next: refs[i + 1] } : {}) }))); x.assign(top, x.obj({ Type: 'Outlines', First: refs[0], Last: refs[3], Count: 4 })); d.catalog.set(PDFName.of('Outlines'), top);
+    await ready(p); await p.setInputFiles('#file', { name: 'parts.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await d.save()) }); await p.waitForFunction(isDoc, 20); await p.evaluate(slow); await p.evaluate(() => { window.__lag = 3000; }); await p.waitForFunction(() => __reader.s.spread === 0 && !__reader.book.busy); await p.click('#contents'); await p.waitForTimeout(500);
+    const last = () => p.locator('#list button', { hasText: 'Part 19' }); ok(await p.evaluate(() => __reader.s.copying), 'still copying'); ok(await last().isDisabled(), 'a chapter not set yet waits'); ok(await p.locator('#list button', { hasText: 'Part 1' }).first().isEnabled(), 'a chapter already set is ready');
+    await p.evaluate(() => { window.__lag = 0; }); await ready(p); await p.waitForTimeout(500); ok(await last().isEnabled(), 'ready once set'); await last().click(); await p.waitForTimeout(700); await ready(p); ok(await p.evaluate(() => { const s = __reader.s; return [2 * s.spread - 1, 2 * s.spread].some(i => s.leaves[i - 1]?.page === 19 || s.leaves[i - 1]?.pageEnd === 19); }), 'and opens at the chapter');
+  },
+  async 'a pen line on a picture page stays with the picture when the text is set again'(p, ok) {
+    const { PDFDocument } = await import('pdf-lib'), { createCanvas } = await import('@napi-rs/canvas'), { readFileSync } = await import('node:fs'), d = await PDFDocument.load(readFileSync('test/layouts.pdf')), im = createCanvas(600, 780), g = im.getContext('2d'); g.fillStyle = '#ddd'; g.fillRect(0, 0, 600, 780); g.fillStyle = '#333'; g.fillRect(150, 200, 300, 300);
+    d.insertPage(7, [600, 780]).drawImage(await d.embedPng(im.toBuffer('image/png')), { x: 0, y: 0, width: 600, height: 780 }); // a scanned page, with no words on it
+    await p.setViewportSize({ width: 1300, height: 800 }); await ready(p); await p.setInputFiles('#file', { name: 'scan.pdf', mimeType: 'application/pdf', buffer: Buffer.from(await d.save()) }); await p.waitForFunction(isDoc, 21); await ready(p); const pic = () => p.evaluate(() => __reader.s.leaves.findIndex(l => l.items.length === 1 && l.items[0].fig?.whole) + 1), i = await pic(); ok(i > 0, 'there is a picture page');
+    await p.evaluate(i => __reader.goTo(i), i); await p.waitForTimeout(700); await ready(p); await p.click('#focus'); await p.waitForTimeout(2600); await p.click('#markup'); const E = await p.evaluate(() => Math.abs(__reader.book.rightPage.pos.array.at(-3))), s = i % 2 ? -1 : 1; await drag(p, await spot(p, s * E * 0.4, 0), await spot(p, s * E * 0.55, 0.2)); ok(await p.evaluate(() => __reader.s.doc.rec.marks[0]?.w === undefined && __reader.s.doc.rec.marks.length === 1), 'drawn with no word to hold on to');
+    await p.evaluate(() => __reader.setSize(1.45)); await p.waitForTimeout(900); await ready(p); const j = await pic(); ok(j !== i, `the picture moved from page ${i} to ${j}`); const drawn = i => p.evaluate(async i => { __reader.goTo(i); await new Promise(r => setTimeout(r, 1500)); return !!__reader.app.readyFace(i)?.over; }, i); ok(await drawn(j), 'the line moved with it'); ok(!await drawn(i), 'and left the old page number');
+  },
+  async 'a page cannot be picked up while the text is being set again'(p, ok) {
+    await p.setViewportSize({ width: 1100, height: 700 }); await ready(p); await p.evaluate(() => __reader.goTo(5)); await p.waitForTimeout(700); await ready(p); await p.waitForTimeout(1500); ok(await p.evaluate(() => { const h = __reader.app.hold(1); if (h) h.end(false); return !!h; }), 'a page can normally be picked up'); await p.waitForTimeout(1500); await ready(p);
+    await p.evaluate(() => { __reader.setSize(1.45); window.__h = __reader.app.hold(1); }); await p.waitForTimeout(900); await p.evaluate(() => __h?.end(true)); await p.waitForTimeout(1800); await ready(p);
+    const s = await p.evaluate(() => ({ n: 2 * __reader.s.spread, shown: __reader.book.rightPage.front.face?.index, held: !!__h })); ok(!s.held && s.shown === s.n, 'counter and page disagree: ' + JSON.stringify(s));
+  },
+  async 'small screens: the left or right page is remembered, and a found match closes the panel'(p, ok) {
+    await p.setViewportSize({ width: 390, height: 844 }); await ready(p); await p.evaluate(() => __reader.goTo(3)); await p.waitForTimeout(700); await ready(p); await p.click('#focus'); await p.waitForTimeout(1500); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(400); const side = () => p.evaluate(() => [__reader.s.spread, __reader.app.side].join()), was = await side(); ok(was === '2,1', 'on the right-hand page: ' + was); await p.waitForTimeout(700); await p.reload(); await ready(p); ok(await side() === was, `reopened at ${await side()}, was ${was}`);
+    await find(p, 'pitcher'); await p.click('#list .hit'); await p.waitForTimeout(1800); ok(await p.getAttribute('#find', 'aria-pressed') !== 'true', 'Find is no longer pressed'); await p.keyboard.press('Escape'); await p.waitForTimeout(200); ok(await p.isHidden('#side'), 'Escape does not bring the panel back');
+  },
+  async 'the space bar opens the Paper menu instead of turning the page'(p, ok) {
+    await ready(p); await p.focus('#type summary'); await p.keyboard.press('Space'); await p.waitForTimeout(1200); ok(await at(p) === 0, 'page stayed'); ok(await p.evaluate(() => document.getElementById('type').open), 'menu open');
   },
 };
-let bad = 0; const todo = Object.entries(tests).filter(([n]) => !only || n.includes(only));
+let bad = 0; const todo = Object.entries(tests).filter(([n]) => !only || only.split('|').some(o => n.includes(o))), t0 = Date.now();
 async function run([name, f]) {
-  const p = await (await b.newContext({ viewport: { width: 700, height: 440 } })).newPage(), errs = [], fails = [];
+  const p = await (await b.newContext({ viewport: { width: 700, height: 440 }, colorScheme: 'light' })).newPage(), errs = [], fails = [], t = Date.now();
   p.setDefaultTimeout(30000); p.on('console', m => ['error', 'warning'].includes(m.type()) && errs.push(m.text().slice(0, 200))); p.on('pageerror', e => errs.push(String(e)));
   try { await p.goto(url); await f(p, (v, m) => v || fails.push(m)); } catch (e) { fails.push(String(e.message).split('\n')[0]); }
-  if (errs.length) fails.push('console: ' + errs.join(' | ')); if (fails.length) bad++; console.log(fails.length ? 'FAIL' : 'pass', name, fails.length ? '-> ' + fails.join('; ') : ''); await p.close();
+  if (errs.length) fails.push('console: ' + errs.join(' | ')); if (fails.length) bad++; console.log(fails.length ? 'FAIL' : 'pass', name, `(${((Date.now() - t) / 1000).toFixed(0)}s)`, fails.length ? '-> ' + fails.join('; ') : ''); await p.context().close();
 }
 // Two at a time: more 3D scenes than that starve an integrated GPU.
 await Promise.all([0, 1].map(async () => { while (todo.length) await run(todo.shift()); }));
-await b.close(); process.exit(bad ? 1 : 0);
+await b.close(); console.log(`${bad ? bad + ' failed' : 'all passed'} in ${((Date.now() - t0) / 1000).toFixed(0)}s`); process.exit(bad ? 1 : 0);

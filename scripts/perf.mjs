@@ -8,5 +8,6 @@ console.log(JSON.stringify(await p.evaluate(async () => {
   run(() => stage.render()); out.cpuBook = run(() => book.update(0.016)); out.render = run(() => stage.render());
   r.shadowMap.autoUpdate = false; out.noShadowPass = run(() => stage.render()); r.shadowMap.autoUpdate = true;
   stage.setFocus(true); for (let i = 0; i < 300; i++) stage.update(0.03, 1); out.focusRender = run(() => stage.render()); 
+  stage.render(); Object.assign(stage.glass, { on: true, x: 900, y: 300 }); stage.render(); out.withGlass = run(() => stage.render()); stage.glass.on = false;
   out.info = { calls: r.info.render.calls, tris: r.info.render.triangles, tex: r.info.memory.textures };
   return out; }))); await b.close();

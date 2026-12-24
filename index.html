@@ -1,16 +1,52 @@
 <!DOCTYPE html>
-<html lang="en">
+<html lang="en" data-theme="light">
 <head>
 <meta charset="utf-8">
-<title>Illuminated reader</title>
-<meta name="claude:search" content="A 3D medieval book reader for PDFs. Open any PDF and it becomes an illuminated manuscript in a leather-bound book on a candlelit oak desk, with curling pages, drop caps and gold leaf. Switch between illuminated text and the original pages, or swing overhead to read. Also: flipbook, ebook viewer, page-turning PDF viewer.">
+<title>3D book reader</title>
+<meta name="description" content="Open any PDF as a real-looking black and white book. Turn the pages by hand, read from above, search, highlight and draw in the margins. Files stay in your browser.">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='4' fill='%2396271c'/%3E%3Cpath d='M16 9c-3-3-7-3-11-2v17c4-1 8-1 11 2 3-3 7-3 11-2V7c-4-1-8-1-11 2zv17' fill='none' stroke='%23f1d58a' stroke-width='2'/%3E%3C/svg%3E">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='3' fill='%231a1a1b'/%3E%3Cpath d='M16 9c-3-2.6-7-3-11-2v17c4-1 8-.8 11 2 3-2.8 7-3 11-2V7c-4-1-8-.6-11 2zv17' fill='none' stroke='%23eeece7' stroke-width='1.7'/%3E%3C/svg%3E">
 </head>
 <body>
-<canvas id="view" aria-label="An open book on a desk. Drag to look around, use the arrow keys to turn pages."></canvas>
-<div id="hud">
-  <div><button id="open" aria-label="Open PDF" title="Open PDF"><svg viewBox="0 0 24 24"><path d="M12 15V4m0 0L8 8m4-4 4 4M4 14v5h16v-5"/></svg><span>Open PDF</span></button><input id="file" type="file" accept="application/pdf,.pdf" hidden></div>
+<canvas id="view" aria-label="An open book on a table. Drag a page's edge to turn it, drag the table to look around, or use the arrow keys."></canvas>
+
+<header id="top">
+  <div>
+    <button id="shelfbtn" title="Your books"><svg viewBox="0 0 24 24"><path d="M5 4h4v16H5zM9 4h4v16H9zM14 5l4-1 3.5 15.5-4 1z"/></svg><span>Shelf</span></button>
+    <button id="open" aria-label="Open PDF" title="Open PDF"><svg viewBox="0 0 24 24"><path d="M12 15V4m0 0L8 8m4-4 4 4M4 14v5h16v-5"/></svg><span>Open PDF</span></button><input id="file" type="file" accept="application/pdf,.pdf" hidden>
+  </div>
+  <div>
+    <button id="contents" aria-pressed="false" title="Contents (C)"><svg viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h10"/></svg><span>Contents</span></button>
+    <button id="find" aria-pressed="false" title="Find (/)"><svg viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="m15 15 5 5"/></svg><span>Find</span></button>
+    <details id="type"><summary aria-label="Paper and text size" title="Paper and text size"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 4a8 8 0 0 1 0 16z" fill="currentColor"/></svg><span>Paper</span></summary>
+      <div class="pop">
+        <div role="group" aria-label="Paper"><button data-theme-set="light" aria-pressed="true"><i class="chip white"></i>White</button><button data-theme-set="dark" aria-pressed="false"><i class="chip black"></i>Black</button></div>
+        <div role="group" aria-label="Text size" class="sizes"><button data-size="0.86" aria-label="Small text" aria-pressed="false" style="font-size:15px">A</button><button data-size="1" aria-label="Normal text" aria-pressed="true" style="font-size:19px">A</button><button data-size="1.2" aria-label="Large text" aria-pressed="false" style="font-size:24px">A</button><button data-size="1.45" aria-label="Very large text" aria-pressed="false" style="font-size:30px">A</button></div>
+      </div>
+    </details>
+  </div>
+</header>
+
+<aside id="side" hidden aria-label="Contents and find">
+  <header><h2 id="sidetitle">Contents</h2><button id="close" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+  <form id="seek" hidden onsubmit="return false"><input id="q" type="search" placeholder="Find in this book" aria-label="Find in this book" autocomplete="off" spellcheck="false"></form>
+  <form id="jump" hidden><label for="page">Go to page</label><input id="page" type="number" min="1" inputmode="numeric"><button>Go</button></form>
+  <div id="list"></div>
+</aside>
+
+<div id="pens" hidden role="toolbar" aria-label="Marking tools">
+  <button data-pen="pen" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="m4 20 1-4L16 5l3 3L8 19z"/></svg>Pen</button>
+  <button data-pen="light" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="M4 20h16M7 15l8-9 4 3.5-8 8.5H7z"/></svg>Highlight</button>
+  <button data-pen="erase" aria-pressed="false"><svg viewBox="0 0 24 24"><path d="m8 19-4-4 9-10 7 6-7 8zM9 10l6 6"/></svg>Erase</button>
+  <button id="undo" disabled><svg viewBox="0 0 24 24"><path d="M9 6 5 10l4 4M5 10h9a5 5 0 0 1 0 9h-3"/></svg>Undo</button>
+</div>
+<div id="mark" hidden role="toolbar" aria-label="Selected text"><button id="copy">Copy</button><button id="hl">Highlight</button><button id="ul">Underline</button></div>
+
+<footer id="hud">
+  <div>
+    <button id="glass" aria-pressed="false" title="Reading glass (G)"><svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="6.5"/><path d="m15 15 6 6M7.5 10A2.5 2.5 0 0 1 10 7.5"/></svg><span>Glass</span></button>
+    <button id="markup" aria-pressed="false" title="Pen and highlighter"><svg viewBox="0 0 24 24"><path d="m4 20 1-4L16 5l3 3L8 19z"/></svg><span>Mark</span></button>
+  </div>
   <div id="pager">
     <button id="prev" aria-label="Previous page" title="Previous page (left arrow)"><svg viewBox="0 0 24 24"><path d="m15 5-7 7 7 7"/></svg></button>
     <p aria-live="polite"><b id="count">&nbsp;</b><span id="sub"></span></p>
@@ -18,14 +54,20 @@
   </div>
   <div>
     <div class="views" role="group" aria-label="Page view">
-      <button data-mode="illuminated" aria-pressed="true" aria-label="Illuminated view" title="Illuminated view"><svg viewBox="0 0 24 24"><path d="M4 4h8v8H4zM15 5h5M15 9h5M4 16h16M4 20h11"/></svg><span>Illuminated</span></button>
-      <button data-mode="original" aria-pressed="false" aria-label="Original page view" title="Original page view"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg><span>Original</span></button>
+      <button data-mode="book" aria-pressed="true" aria-label="Book view" title="Set as a book"><svg viewBox="0 0 24 24"><path d="M12 6c-2.5-2-5.5-2-8-1.5V18c2.5-.5 5.5-.5 8 1.5 2.5-2 5.5-2 8-1.5V4.5C17.5 4 14.5 4 12 6zv13"/></svg><span>Book</span></button>
+      <button data-mode="original" aria-pressed="false" aria-label="Original pages" title="The PDF's own pages"><svg viewBox="0 0 24 24"><path d="M6 3h8l4 4v14H6zM14 3v4h4"/></svg><span>Original</span></button>
     </div>
     <button id="focus" aria-pressed="false" aria-label="Read" title="Read from above (F)"><svg viewBox="0 0 24 24"><path d="M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5"/></svg><span>Read</span></button>
   </div>
-</div>
+</footer>
+
+<dialog id="shelf" aria-labelledby="shelfhead">
+  <header><h2 id="shelfhead">Your books</h2><button id="shelfadd">Open a PDF</button><button id="shelfclose" aria-label="Close"><svg viewBox="0 0 24 24"><path d="m6 6 12 12M18 6 6 18"/></svg></button></header>
+  <ul id="books"></ul>
+  <footer><p id="shelfnote" role="status"></p><p>Books, places and notes are kept in this browser only. Nothing is uploaded.</p></footer>
+</dialog>
 <p id="notice" role="status"></p>
-<div id="drop">Drop your PDF to bind it</div>
+<div id="drop">Drop your PDF to open it</div>
 <div id="text" class="sr"></div>
 <script type="module" src="/src/main.js"></script>
 </body>
