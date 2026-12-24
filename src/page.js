@@ -108,6 +108,7 @@ export class Setter {
     const W = frame(false).w, px = this.px, lh = px * LEAD, page = b.page;
     if (b.start && !(b.type === 'h' && b.level === 1)) this.slide(b.start);
     if (b.type === 'fig') return this.figure(b, next);
+    if (b.type === 'table') return this.table(b);
     if (b.type === 'h') { if (b.level > 1) return this.heading(b); this.chapter(b, next); if (b.start) this.slide(b.start.slice(1)); return; }
     if (b.type === 'p' && /^([*•·⁂#~–—-]\s*){1,5}$/.test(b.text) && b.text.length < 12) { this.room(lh * 2.6, page); this.number(words(b.runs, px), page); this.put({ k: 'pause' }, lh * 1.7); this.lastType = 'pause'; return; }
     this.gapBefore(b);
@@ -143,6 +144,23 @@ export class Setter {
     });
     this.opening = false; this.lastType = b.type;
   }
+  // A table set in the book's own type, with a rule under its heading row.
+  tableRows(b) {
+    const W = frame(false).w, C = b.rows[0].length; for (const s of [this.px * 0.86, this.px * 0.74, this.px * 0.62]) {
+      const f = font(null, s), pad = s * 0.9, need = Array.from({ length: C }, (_, c) => Math.max(...b.rows.map(r => measure(f, r[c].text)), s * 2)), least = Array.from({ length: C }, (_, c) => Math.max(...b.rows.flatMap(r => r[c].text.split(' ').map(w => measure(font({ b: true }, s), w))))), room = W - pad * (C - 1), all = need.reduce((a, v) => a + v, 0);
+      if (least.reduce((a, v) => a + v, 0) > room && s > this.px * 0.65) continue;
+      let w = need; if (all > room) { const spare = room - least.reduce((a, v) => a + v, 0), more = need.map((v, c) => Math.max(1, Math.min(v, room * 0.7) - least[c])), sum = more.reduce((a, v) => a + v, 0); w = least.map((v, c) => Math.max(s * 2, v + more[c] / sum * spare)); } else if (all > room * 0.6) w = need.map(v => v * room / all);
+      const rows = b.rows.map((r, k) => r.map((q, c) => { const runs = k ? q.runs : q.runs.map(x => ({ ...x, b: true })); return { runs, n: Math.max(1, breakLines(splitLong(words(runs, s), w[c]), w[c], measure(f, ' '), 0).length) }; })); return { s, w, pad, rows, h: rows.reduce((a, r) => a + Math.max(...r.map(q => q.n)) * s * 1.24 + s * 0.6, 0) };
+    }
+  }
+  table(b) {
+    const { s, w, pad, rows } = this.tableRows(b), lh = s * 1.24, sp = measure(font(null, s), ' '); if (this.leaf?.y) this.leaf.y += this.px * 0.45;
+    rows.forEach((r, k) => {
+      const h = Math.max(...r.map(q => q.n)) * lh + s * 0.6; this.room(h, b.page); const top = this.leaf.y; let x = 0;
+      r.forEach((q, c) => { this.leaf.y = top + s * 0.2; for (const l of breakLines(splitLong(this.number(words(q.runs, s), b.page), w[c]), w[c], sp, 0)) this.put({ k: 'line', l: { ...l, x: l.x + x }, sp, px: s, lh, align: 'left' }, lh); x += w[c] + pad; });
+      this.leaf.y = top + h; this.leaf.items.push({ k: 'rule', y: top + h - s * 0.12, w: x - pad, bold: !k });
+    }); this.leaf.y += this.px * 0.2; this.lastType = 'fig';
+  }
   // How large a slide's picture is printed: in step with its size on the slide.
   slideFigure(b) { const all = [b, ...(b.pals || [])], W = frame(false).w - (all.length - 1) * this.px * 0.6, part = all.reduce((s, f) => s + (f.rect.x1 - f.rect.x0) / f.slide, 0), aspect = all.reduce((s, f) => s + f.aspect, 0); let w = Math.min(W, W * part * (b.math ? 1.25 : 1.9)), h = w / aspect; const max = this.H * (b.math ? 0.28 : 0.38); if (h > max) { h = max; w = h * aspect; } return [w * (b.k || 1), h * (b.k || 1)]; }
   // Keeps a slide on one page: it moves to a new page, or its pictures shrink a little, rather than being cut in two.
@@ -151,11 +169,13 @@ export class Setter {
     if (!list.length || !this.leaf) return; let tall = 0, pics = 0; const rows = (t, f, w) => Math.max(1, Math.ceil(measure(f, t) * 1.05 / w));
     for (const b of list) {
       if (b.type === 'fig') { const h = this.slideFigure(b)[1]; pics += h; tall += h + px * 0.9; }
+      else if (b.type === 'table') tall += this.tableRows(b).h + px * 0.7;
+      else if (b.quiet) tall += rows(b.text, `700 ${px}px ${serif}`, W) * px * 1.18 + px * 0.75;
       else if (b.type === 'h') { const s = b.level === 2 ? px * 1.3 : px * 1.06; tall += rows(b.text, `700 ${s}px ${serif}`, W) * s * 1.18 + px * 1.25; }
       else tall += rows(b.text, font(null, px), W - (b.type === 'li' ? px * (1.5 + (b.deep || 0) * 1.3) : 0)) * px * LEAD + px * 0.3;
     }
     const gap = this.leaf.y && !after && list[0].type !== 'h' ? px * 1.1 : 0, left = this.H - this.leaf.y - gap, fit = room => (room - tall + pics) / pics - 0.01, shrink = k => { for (const b of figs) b.k = k; };
-    if (this.leaf.y && tall > left) { if (pics && fit(left) > 0.55) shrink(fit(left)); else if (this.leaf.y > this.H * 0.3 && !after) { this.fresh(all[0].page); if (pics && tall > this.H && fit(this.H) > 0.5) shrink(fit(this.H)); return; } }
+    if (this.leaf.y && tall > left) { if (pics && fit(left) > 0.55) shrink(fit(left)); else if (this.leaf.y > this.H * 0.42 && !after) { this.fresh(all[0].page); if (pics && tall > this.H && fit(this.H) > 0.5) shrink(fit(this.H)); return; } }
     if (this.leaf.y) { this.leaf.y += gap; if (gap) this.lastType = 'pause'; }
   }
   // A chapter opens with a drawing: above the title, on the page facing it, or
@@ -192,9 +212,9 @@ export class Setter {
     this.leaf.art = this.leaf.pic = true; this.put({ k: 'art', n, x: (W - w) / 2, w }, h); title(0, this.leaf.y + px * 1.5, W); this.leaf.y += px * 0.95;
   }
   heading(b) {
-    const W = frame(false).w, px = this.px, page = b.page, s = b.level === 2 ? px * 1.3 : px * 1.06, f = `${b.level === 2 ? '700' : 'italic 700'} ${s}px ${serif}`;
-    const lines = breakLines(splitLong(this.recast(this.number(words([{ t: b.text }], 10), page), f), W), W, measure(f, ' '), 0), hl = s * 1.18, pre = this.leaf?.y ? px * 0.95 : 0;
-    this.room(pre + lines.length * hl + px * 0.3 + px * LEAD * 2.4, page); this.leaf.y += this.leaf.y ? pre : 0; this.heads.push({ text: b.text, level: b.level, page, leaf: this.leaves.length });
+    const W = frame(false).w, px = this.px, page = b.page, s = b.level === 2 ? px * 1.3 : b.quiet ? px : px * 1.06, f = `${b.level === 2 || b.quiet ? '700' : 'italic 700'} ${s}px ${serif}`;
+    const lines = breakLines(splitLong(this.recast(this.number(words([{ t: b.text }], 10), page), f), W), W, measure(f, ' '), 0), hl = s * 1.18, pre = this.leaf?.y ? b.quiet ? this.lastType === 'h' ? px * 0.1 : px * 0.45 : px * 0.95 : 0;
+    this.room(pre + lines.length * hl + px * 0.3 + px * LEAD * 2.4, page); this.leaf.y += this.leaf.y ? pre : 0; if (!b.quiet) this.heads.push({ text: b.text, level: b.level, page, leaf: this.leaves.length });
     for (const l of lines) this.put({ k: 'line', l: { ...l, last: true }, sp: measure(f, ' '), px: s, lh: hl, align: 'left' }, hl);
     this.leaf.y += px * 0.28; this.opening = this.opening && this.lastType === 'h1'; this.lastType = 'h';
   }
@@ -248,7 +268,7 @@ export function inked(src, sx, sy, sw, sh, w, h, dark, grey = true, fig = {}) {
   g.imageSmoothingQuality = 'high'; g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height); g.drawImage(src, sx, sy, sw, sh, 0, 0, c.width, c.height);
   if (!dark && !grey) return { c, photo: false, black: false }; const im = g.getImageData(0, 0, c.width, c.height), d = im.data; let mid = 0, n = 0;
   for (let i = 0; i < d.length; i += 4 * 37) { const v = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11; n++; if (v > 40 && v < 225) mid++; } 
-  const edge = [], at = (x, y) => { const i = (y * c.width + x) * 4; edge.push(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11); }; for (let k = 0; k < 64; k++) { const x = Math.floor(k / 64 * c.width), y = Math.floor(k / 64 * c.height); at(x, 0); at(x, c.height - 1); at(0, y); at(c.width - 1, y); }
+  const edge = [], at = (x, y) => { const i = (Math.min(c.height - 1, y) * c.width + Math.min(c.width - 1, x)) * 4; edge.push(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11); }; const m = Math.ceil(Math.min(c.width, c.height) * 0.012); for (let k = 0; k < 64; k++) { const x = m + Math.floor(k / 64 * (c.width - 2 * m)), y = m + Math.floor(k / 64 * (c.height - 2 * m)); at(x, m); at(x, c.height - 1 - m); at(m, y); at(c.width - 1 - m, y); }
   const rim = edge.sort((a, b) => a - b)[128], black = rim < 90, photo = mid / n > (fig.raster ? 0.3 : 0.5) || !!fig.raster && !black && rim < 200, flip = dark ? !black : black && !!fig.math;
   for (let i = 0; i < d.length; i += 4) {
     const v = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
@@ -278,6 +298,7 @@ export async function paintLeaf(g, leaf, { index, paper, src, title, theme = 'li
       it.l.ws.forEach((w, i) => { let X = at[i]; for (const p of w.p) { g.font = p.f; g.letterSpacing = (p.ls || 0) + 'px'; g.fillText(p.t, X, base - (p.dy || 0)); X += p.w; } }); g.letterSpacing = '0px';
     } else if (it.k === 'cap') { const d = it.drop; g.fillStyle = ink.ink; g.textAlign = 'left'; g.font = d.f; g.fillText(d.letter, f.x + d.dx, y + d.base); if (d.lead) { g.font = font(null, it.lh / LEAD); g.textAlign = 'right'; g.fillText(d.lead, f.x + d.dx - 4, y + it.lh * 0.72); } }
     else if (it.k === 'art') await drawArt(g, it.n, f.x + it.x, y, it.w, dark, it.clear);
+    else if (it.k === 'rule') { g.fillStyle = it.bold ? ink.soft : ink.faint; g.globalAlpha = it.bold ? 1 : 0.45; g.fillRect(f.x, y, it.w, it.bold ? 2.4 : 1.4); g.globalAlpha = 1; }
     else if (it.k === 'pause') pause(g, f.x + f.w / 2, y + 30, ink.soft);
     else if (it.k === 'mark') {
       g.fillStyle = ink.ink; if (/[\dA-Za-z]/.test(it.mark)) { g.font = font(null, it.px); g.textAlign = 'right'; g.fillText(it.mark, f.x + (it.x || 0) + it.px * 1.24, y + it.lh * 0.72); }

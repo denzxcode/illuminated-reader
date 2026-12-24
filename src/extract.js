@@ -55,9 +55,9 @@ export class Source {
     const vp = page.getViewport({ scale: 1 });
     const [tc, ol] = await Promise.all([page.getTextContent(), page.getOperatorList()]);
     const { items, chars, junk } = this.pieces(page, vp, tc, ol);
-    this.lastBackdrop = null; const { figs, pics } = this.figures(ol, vp, items); this.texts.set(n, { w: vp.width, h: vp.height, items: items.map(({ str, x0, x1, y0, y1 }) => ({ str, x0, x1, y0, y1 })) });
+    this.lastBackdrop = null; const { figs, pics, grids } = this.figures(ol, vp, items); this.texts.set(n, { w: vp.width, h: vp.height, items: items.map(({ str, x0, x1, y0, y1 }) => ({ str, x0, x1, y0, y1 })) });
     page.cleanup();
-    return { n, w: vp.width, h: vp.height, items, figs, pics, backdrop: this.lastBackdrop, chars, unreadable: chars > 0 && junk / chars > 0.15 };
+    return { n, w: vp.width, h: vp.height, items, figs, pics, grids, backdrop: this.lastBackdrop, chars, unreadable: chars > 0 && junk / chars > 0.15 };
   }
   pieces(page, vp, tc, ol) {
     const styles = {}, drawn = ol && this.link(tc.items, ol);
@@ -121,13 +121,14 @@ export class Source {
       }
     }
     // Merge neighbours into whole figures.
-    const cl = [];
+    const cl = [], cells = boxes.filter(b => !b.img);
     for (let b of boxes) {
       if (!b.img && (b.x1 - b.x0 < 0.5 && b.y1 - b.y0 < 0.5)) continue;
       for (let k = cl.length - 1; k >= 0; k--) if (near(cl[k], b, 7)) { const c = cl.splice(k, 1)[0]; b = { ...join(b, c), n: b.n + c.n, img: b.img || c.img }; k = cl.length; }
       cl.push(b);
     }
     const inside = (r, t) => { const x = (t.x0 + t.x1) / 2, y = (t.y0 + t.y1) / 2; return x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1; };
+    const grids = cl.filter(c => !c.img && c.n > 3 && c.x1 - c.x0 > 120 && c.y1 - c.y0 > 40).map(c => grid(c, cells.filter(b => inside(c, b) || near(c, b, 0.5)), items)).filter(Boolean);
     const figs = cl.filter(c => {
       const w = c.x1 - c.x0, h = c.y1 - c.y0;
       if (c.img) return w > 26 && h > 26;
@@ -141,7 +142,7 @@ export class Source {
     for (const f of figs) for (let pass = 0; pass < 2; pass++) for (const t of items)
       if (t.str.length < 22 && !BULLET.test(t.str + ' ') && !/^(fig|table|plate|chart)/i.test(t.str) && !inside(f, t) && near(f, t, 9) && !items.some(o => o !== t && Math.abs(o.base - t.base) < 3 && o.x0 < t.x1 + 14 && t.x0 < o.x1 + 14 && o.str.length > 26 && !inside(f, o))) Object.assign(f, join(f, t));
     const outer = (f, i, all) => !all.some((g, j) => j !== i && area(g) > area(f) && inside(g, f));
-    return { pics: pics.filter(outer), figs: figs.map(f => ({ x0: Math.max(0, f.x0 - 3), y0: Math.max(0, f.y0 - 3), x1: Math.min(PW, f.x1 + 3), y1: Math.min(PH, f.y1 + 3), fig: true })).filter(outer) };
+    return { grids, pics: pics.filter(f => outer(f, 0, pics) && !grids.some(g => inside(g, f))), figs: figs.map(f => ({ x0: Math.max(0, f.x0 - 3), y0: Math.max(0, f.y0 - 3), x1: Math.min(PW, f.x1 + 3), y1: Math.min(PH, f.y1 + 3), fig: true })).filter(outer) };
   }
 
   // The PDF's own table of contents, if it has a useful one.
@@ -187,6 +188,14 @@ export class Source {
   }
 }
 
+// A ruled table: its lines give the rows and columns, and most cells hold words.
+function grid(c, boxes, items) {
+  const edges = v => { const out = []; for (const x of v.sort((a, b) => a - b)) if (!out.length || x - out.at(-1) > 5) out.push(x); return out; };
+  const xs = edges(boxes.filter(b => b.y1 - b.y0 > 9).flatMap(b => [b.x0, b.x1])), ys = edges(boxes.filter(b => b.x1 - b.x0 > 20).flatMap(b => [b.y0, b.y1])), C = xs.length - 1, R = ys.length - 1;
+  if (C < 2 || R < 2 || C > 12 || R > 60) return null; const rows = Array.from({ length: R }, () => Array.from({ length: C }, () => []));
+  for (const t of items) { const y = (t.y0 + t.y1) / 2, x = t.x0 + 2, r = ys.findLastIndex(v => v <= y), q = xs.findLastIndex(v => v <= x); if (r >= 0 && r < R && q >= 0 && q < C) { if (t.x1 > xs[q + 1] + 6) return null; rows[r][q].push(t); } }
+  const used = rows.filter(r => r.some(q => q.length)), full = used.flat().filter(q => q.length).length; return used.length > 1 && full >= used.length * C * 0.6 && used.length >= R * 0.6 ? { x0: xs[0], x1: xs[C], y0: ys[0], y1: ys[R], rows: used } : null;
+}
 const furn = it => it.str.replace(/\d+/g, '#').trim() + '@' + Math.round(it.y0 / 6);
 const fig = (page, r) => ({ type: 'fig', page, rect: r, aspect: (r.x1 - r.x0) / (r.y1 - r.y0) });
 

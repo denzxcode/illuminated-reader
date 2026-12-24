@@ -15,4 +15,9 @@ slide('The Sun', 'Neap tides'); at('*Sun and Moon at right angles', 86, 200, 26)
 slide('The Sun', 'Neap tides'); at('*Sun and Moon at right angles', 86, 200, 26); at('*Smallest range of the month', 86, 250, 26);
 slide('The Sun', 'Spring tides'); at('*Sun and Moon in line', 86, 200, 26); at('*Largest range of the month', 86, 250, 26);
 slide('The Sun', 'Spring tides'); at('End of the lecture', 86, 200, 26);
+// Modern slides: a table on its own, cards side by side, and a source line at the foot.
+const line = (x0, y0, x1, y1) => p.drawLine({ start: { x: x0, y: H - y0 }, end: { x: x1, y: H - y1 }, thickness: 1, color: grey });
+slide('The Sun', 'Tide table'); const X = [80, 260, 460, 700], Y = [180, 220, 260, 300]; for (const y of Y) line(X[0], y, X[3], y); for (const x of X) line(x, Y[0], x, Y[3]);
+[['Day', 'High', 'Low'], ['Monday', '4.1 metres', '0.9 metres'], ['Tuesday', '4.4 metres', '0.7 metres']].forEach((r, i) => r.forEach((t, k) => at(t, X[k] + 8, Y[i] + 26, 20)));
+slide('The Sun', 'Two kinds of coast'); at('12 miles', 600, 440, 60); at('Both kinds are found on the same island, a few miles from each other', 60, 190, 18); [['Rocky shore', 'Waves break early and', 'leave deep pools behind'], ['Sandy shore', 'Waves run a long way', 'and leave the sand flat']].forEach(([h, a, b], k) => { at(h, 60 + k * 360, 250, 26); at(a, 60 + k * 360, 285, 18); at(b, 60 + k * 360, 308, 18); }); at('Source: Harbour office, 2026', 60, 570, 12);
 writeFileSync('test/slides.pdf', await pdf.save({ useObjectStreams: false })); console.log('test/slides.pdf');
