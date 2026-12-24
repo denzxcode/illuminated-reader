@@ -28,6 +28,8 @@ npm run dev
 | Reading glass | `G`, then scroll to change its strength |
 | Contents, find | `C`, `/` |
 | Pen, highlighter, eraser | The Mark button |
+| Enlarge a picture or an original page | Click it |
+| Notes and highlights | Select some words, or press `N` |
 | Look around | Drag the table, and scroll to zoom |
 
 ## Where things are
