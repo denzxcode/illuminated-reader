@@ -270,6 +270,11 @@ export function inked(src, sx, sy, sw, sh, w, h, dark, grey = true, fig = {}) {
   for (let i = 0; i < d.length; i += 4 * 37) { const v = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11; n++; if (v > 40 && v < 225) mid++; } 
   const edge = [], at = (x, y) => { const i = (Math.min(c.height - 1, y) * c.width + Math.min(c.width - 1, x)) * 4; edge.push(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11); }; const m = Math.ceil(Math.min(c.width, c.height) * 0.012); for (let k = 0; k < 64; k++) { const x = m + Math.floor(k / 64 * (c.width - 2 * m)), y = m + Math.floor(k / 64 * (c.height - 2 * m)); at(x, m); at(x, c.height - 1 - m); at(m, y); at(c.width - 1 - m, y); }
   const rim = edge.sort((a, b) => a - b)[128], black = rim < 90, photo = mid / n > (fig.raster ? 0.3 : 0.5) || !!fig.raster && !black && rim < 200, flip = dark ? !black : black && !!fig.math;
+  // A formula from a tinted box: only its ink is printed, not the tint.
+  if (grey && fig.math && rim > 40 && rim < 235) {
+    const off = i => Math.abs(d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11 - rim); let far = 40; for (let i = 0; i < d.length; i += 4) far = Math.max(far, off(i));
+    for (let i = 0; i < d.length; i += 4) { const u = 255 * Math.max(0, off(i) - 12) / (far - 12); d[i] = d[i + 1] = d[i + 2] = dark ? u : 255 - u; } g.putImageData(im, 0, 0); return { c, photo: false };
+  }
   for (let i = 0; i < d.length; i += 4) {
     const v = d[i] * 0.3 + d[i + 1] * 0.59 + d[i + 2] * 0.11;
     if (grey) { const u = black && !fig.raster ? Math.max(d[i], d[i + 1], d[i + 2]) : v; d[i] = d[i + 1] = d[i + 2] = flip && !photo ? 255 - u : u; }

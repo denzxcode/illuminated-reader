@@ -9,6 +9,7 @@ const key = t => t.toLowerCase().replace(/\d+/g, '#').replace(/[^\p{L}\p{N}#]+/g
 const LONE = /^[•◦▪●○■□◆➢➤▶►✓❖–—*·‣-]$/;
 const MARK = /^\s*(?:([•◦▪●○■□◆➢➤▶►✓❖–—*·‣]|-(?![\d-]))\s*|(\(?\d{1,2}[.)]|[a-z][.)])\s+)(?=\S)/;
 const MATH = /[\u0391-\u03C9√∑∏∫∂∇∞≤≥±−×÷≈≠∝]/;
+const DEFINES = /^\p{L}[^\s=]{0,2}\s*=\s*\p{L}{3}/u; // "v = velocity", a line of its own
 const longWords = t => (t.match(/\p{L}{4,}/gu) || []).length;
 const tidy = t => t.replace(/={1,}>/g, '→').replace(/-{3,}/g, '—').replace(/\s+([?!])/g, '$1').replace(/[ \t]+/g, ' ');
 
@@ -59,7 +60,7 @@ function paragraphs(segs) {
     const right = Math.max(...st.map(s => s.x1)); let cur = null;
     st.forEach((s, k) => {
       const l = st[k - 1], word = s.text.split(/\s/)[0].length * s.size * 0.5;
-      const fresh = !cur || MARK.test(s.text) || s.cells && l.cells || l.x1 + word + s.size * 0.8 < right && !/^\p{Ll}/u.test(s.text);
+      const fresh = !cur || MARK.test(s.text) || DEFINES.test(s.text) || s.cells && l.cells || l.x1 + word + s.size * 0.8 < right && !/^\p{Ll}/u.test(s.text);
       if (fresh) out.push(cur = { lines: [s] }); else cur.lines.push(s);
     });
   }
@@ -79,7 +80,7 @@ function runsOf(p, plainBold) {
 
 // Formulas: loose symbols close together, found by their characters and fonts.
 function formulas(items) {
-  const seed = new Set(items.filter(t => MATH.test(t.str) && (longWords(t.str) < 2 || t.str.length < 24 && /^\S{1,3}\s*=/.test(t.str)))); if (!seed.size) return [];
+  const seed = new Set(items.filter(t => /^([\p{L}\d]{1,3}\s*)?=$/u.test(t.str) || MATH.test(t.str) && (longWords(t.str) < 2 || t.str.length < 24 && /^\S{1,3}\s*=/.test(t.str)))); if (!seed.size) return [];
   const fonts = new Map(); for (const t of items) { const f = fonts.get(t.fn) || [0, 0]; f[0]++; f[1] += t.str.length < 4; fonts.set(t.fn, f); }
   const mathy = t => { const f = fonts.get(t.fn); return f[1] / f[0] > 0.5; }, loose = t => !LONE.test(t.str) && (t.str.length < 4 && longWords(t.str) < 1 || mathy(t) && t.str.length < 24 && longWords(t.str) < 3);
   let groups = [...seed].map(t => [t]);
@@ -89,7 +90,9 @@ function formulas(items) {
     for (const g of groups) { const b = box(g), d = Math.min(30, Math.max(...g.map(t => Math.min(t.size, 48))) * 0.45); for (const t of pool) if (near(b, t, d)) { g.push(t); pool.delete(t); grew = true; } }
     for (let i = 0; i < groups.length; i++) for (let j = groups.length - 1; j > i; j--) { const a = box(groups[i]), b = box(groups[j]), s = Math.min(48, groups[i][0].size), row = Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0) > 0; if (near(a, b, s * 0.5) || row && near(a, b, s * 3.2) && !items.some(t => !seed.has(t) && !groups[i].includes(t) && !groups[j].includes(t) && near(join(a, b), t, -2))) { groups[i].push(...groups.splice(j, 1)[0]); grew = true; } }
   }
-  return groups.filter(g => g.reduce((n, t) => n + t.str.length, 0) > 2 && !g.some(t => items.some(o => !g.includes(o) && longWords(o.str) && Math.abs(o.base - t.base) < t.size * 0.2 && (Math.abs(o.x0 - t.x1) < t.size * 3 || Math.abs(t.x0 - o.x1) < t.size * 3))));
+  // Plain letters around an equals sign are a formula if some stand over others, as in a fraction.
+  const over = g => g.some(e => e.str.endsWith('=') && g.some(a => a.base < e.base - e.size * 0.25 && g.some(b => b.base > e.base + e.size * 0.25 && b.base - a.base < e.size * 2.2 && Math.min(a.size, b.size) > Math.max(a.size, b.size) * 0.75 && Math.min(a.x1, b.x1) > Math.max(a.x0, b.x0))));
+  return groups.filter(g => (g.some(t => MATH.test(t.str)) || over(g)) && g.reduce((n, t) => n + t.str.length, 0) > 2 && !g.some(t => items.some(o => !g.includes(o) && longWords(o.str) && Math.abs(o.base - t.base) < t.size * 0.2 && (Math.abs(o.x0 - t.x1) < t.size * 3 || Math.abs(t.x0 - o.x1) < t.size * 3))));
 }
 
 // Reading order: across the slide in bands, and down each column of a band that has them.
@@ -150,11 +153,15 @@ export class Deck {
     for (let i = items.length - 1; i >= 0; i--) if (cells.has(items[i].of || items[i])) items.splice(i, 1);
     // Axis ticks and callouts stay with a drawing; words that only cross a picture are set as text.
     for (const f of pics) if (!f.img) for (const t of items) if (!title.has(t) && t.str.length < 22 && !MARK.test(t.str) && near(f, t, 8)) Object.assign(f, join(f, t));
-    const inside = t => !title.has(t) && pics.some(f => (Math.min(f.x1, t.x1) - Math.max(f.x0, t.x0)) > W(t) * 0.85 && Math.min(f.y1, t.y1) - Math.max(f.y0, t.y0) > (t.y1 - t.y0) * 0.95);
-    const math = formulas(items.filter(t => !inside(t))), inMath = new Set(math.flat());
+    // Words a picture was later laid over cannot be read on the slide, so the book prints them.
+    const covered = t => t.ops?.length && pics.some(f => (f.m || [f]).some(b => b.img && b.at > Math.max(...t.ops) && Math.min(b.x1, t.x1) - Math.max(b.x0, t.x0) > W(t) * 0.5 && Math.min(b.y1, t.y1) - Math.max(b.y0, t.y0) > (t.y1 - t.y0) * 0.5));
+    const inside = t => !title.has(t) && !covered(t) && pics.some(f => (Math.min(f.x1, t.x1) - Math.max(f.x0, t.x0)) > W(t) * 0.85 && Math.min(f.y1, t.y1) - Math.max(f.y0, t.y0) > (t.y1 - t.y0) * 0.95);
+    const math = formulas(items.filter(t => !inside(t) && !covered(t))), inMath = new Set(math.flat());
     for (const t of items) if (!inside(t) && !inMath.has(t)) words.push(t);
     const kept = new Set([...inMath, ...items.filter(inside)].map(t => t.of || t)), hide = r.items.filter(t => !kept.has(t)).flatMap(t => t.ops || []);
     const fig = (b, o) => ({ type: 'fig', page: n, rect: b, aspect: (b.x1 - b.x0) / (b.y1 - b.y0), hide, slide: PW, ...o });
+    // A formula is printed without a picture that only laps over its edge.
+    const laps = b => { const l = pics.flatMap(f => (f.m || [f]).filter(i => i.img && i.k >= 0)).filter(i => near(i, b, 0) && (Math.min(i.x1, b.x1) - Math.max(i.x0, b.x0)) * (Math.min(i.y1, b.y1) - Math.max(i.y0, b.y0)) < W(i) * (i.y1 - i.y0) * 0.5); return l.length ? { hide: [...hide, ...l.map(i => 'i' + i.k)] } : {}; };
     const paras = paragraphs(bridge(segments(words))), parts = [], size = median(paras.flatMap(p => Array(Math.ceil(p.text.length / 8)).fill(p.size))) || 20;
     // The line at the foot of a slide: what every slide says goes, a source or a note stays.
     for (let i = paras.length - 1; i >= 0; i--) { const p = paras[i]; if (p.y0 < PH * 0.88 || p.size > size * 1.05) continue; const t = p.text.split(/\s+[·|•]\s+/), left = n === 1 ? t : t.filter(q => !paras.some(o => o !== p && key(o.text) === key(q)) && !(this.foot.get(key(q)) > 1) && !this.sections.has(key(q)) && key(q).replace(/^# /, '') !== this.section); paras.splice(i, 1); if (left.length) foot.unshift({ type: 'cap', page: n, runs: [{ t: left.join(' · '), i: false, b: false }], text: left.join(' · '), size: p.size, rag: true }); }
@@ -170,13 +177,13 @@ export class Deck {
     const out = [], body = rest, S = median(body.flatMap(p => Array(Math.ceil(p.text.length / 8)).fill(p.size))) || 20;
     for (const g of r.grids) parts.push({ y: g.y0, x: g.x0, r: g, grid: true, b: { type: 'table', page: n, text: '', rows: g.rows.map(q => q.map(t => { const ps = paragraphs(segments(t)), runs = ps.flatMap((p, i) => { const x = runsOf(p, this.boldAll); if (i && x[0]) x[0].t = ' ' + x[0].t; return x; }); return { text: runs.map(x => x.t).join(''), runs }; })) } });
     for (const p of parts) if (p.grid) p.b.text = p.b.rows.flat().map(q => q.text).join('\n');
-    for (const g of math) { const b = box(g), p = Math.min(10, S * 0.3); parts.push({ y: b.y0, x: b.x0, b: fig({ x0: Math.max(0, b.x0 - p), y0: Math.max(0, b.y0 - p), x1: Math.min(PW, b.x1 + p), y1: Math.min(PH, b.y1 + p) }, { math: true }), r: b }); }
+    for (const g of math) { const b = box(g), p = Math.min(10, S * 0.3), q = { x0: Math.max(0, b.x0 - p), y0: Math.max(0, b.y0 - p), x1: Math.min(PW, b.x1 + p), y1: Math.min(PH, b.y1 + p) }; parts.push({ y: b.y0, x: b.x0, b: fig(q, { math: true, ...laps(q) }), r: b }); }
     if (r.photo) pics.push({ x0: 0, y0: 0, x1: PW, y1: PH, img: true });
     const caps = new Set();
     for (const f of pics) {
       const beside = body.filter(p => mid(p) > f.y0 && mid(p) < f.y1), over = body.filter(p => near(f, p, -1)), under = body.filter(p => p.y0 >= f.y1 - 2 && p.y0 < f.y1 + p.size * 1.3 && Math.abs(p.x0 + p.x1 - f.x0 - f.x1) < W(f) * 0.25 && p.text.length < 90);
       const cap = [over, under].find(l => l.length === 1 && !l[0].li && l[0].text.length < 90 && !caps.has(l[0]))?.[0]; if (cap) caps.add(cap);
-      parts.push({ y: Math.max(f.y0, ...beside.filter(p => p !== cap).map(p => p.y0 + 1)), x: f.x0, b: fig({ x0: f.x0, y0: f.y0, x1: f.x1, y1: f.y1 }, { raster: !!f.img }), r: f, cap });
+      parts.push({ y: Math.max(f.y0, ...beside.filter(p => p !== cap).map(p => p.y0 + 1)), x: f.x0, b: fig({ x0: f.x0, y0: f.y0, x1: f.x1, y1: f.y1 }, { raster: !!f.img, ...(f.over?.length && { hide: [...hide, ...f.over] }) }), r: f, cap });
     }
     const steps = []; for (const x of body.filter(p => p.li).map(p => p.tx).sort((a, b) => a - b)) if (!steps.length || x - steps.at(-1) > S * 0.95) steps.push(x);
     const text = p => { const b = { type: 'p', page: n, runs: p.runs, text: p.text.trim(), size: p.size, rag: true, tight: true }; if (p.li) { b.type = 'li'; b.mark = p.li; b.deep = Math.min(2, Math.max(0, steps.findLastIndex(x => p.tx >= x - 1))); } return b; };

@@ -10,6 +10,8 @@ const join = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1
 const TERMINAL = /[.!?:;”"’)\]]\s*$/;
 const BULLET = /^([•◦▪●○■–—*·‣❖➢✓-]|\(?\d{1,2}[.)]|\(?[a-z][.)])\s+/;
 
+const IMAGES = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject]);
+
 export class Source {
   constructor(pdf, info, task) {
     this.pdf = pdf; this.info = info; this.task = task;
@@ -22,7 +24,8 @@ export class Source {
   destroy() { this.renders.clear(); return this.task.destroy(); }
 
   // Renders a page to a canvas `width` pixels wide; the few most recent are kept.
-  // `hide` numbers the pieces of text to leave out, because the book sets them itself.
+  // `hide` numbers the pieces of text to leave out, because the book sets them itself,
+  // and pictures ('i2' is the third) that lie over the one being printed.
   render(n, width, hide = []) {
     const key = n + ':' + width + ':' + hide.join();
     let p = this.renders.get(key);
@@ -33,8 +36,8 @@ export class Source {
         const vp = page.getViewport({ scale: Math.min(width / vp1.width, 4200 / vp1.height) });
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.floor(vp.width + 0.01)); canvas.height = Math.max(1, Math.floor(vp.height + 0.01)); // never wider than the page, or its edge shows as a white line
-        const gone = new Set(hide), at = []; let seen = 0;
-        const operationsFilter = !gone.size ? null : (i, list) => { while (at.length <= i) at.push(list.fnArray[at.length] === OPS.showText ? seen++ : -1); return !gone.has(at[i]); };
+        const gone = new Set(hide), at = []; let seen = 0, shown = 0;
+        const operationsFilter = !gone.size ? null : (i, list) => { while (at.length <= i) { const f = list.fnArray[at.length]; at.push(f === OPS.showText ? seen++ : IMAGES.has(f) ? 'i' + shown++ : -1); } return !gone.has(at[i]); };
         await page.render({ canvas, viewport: vp, operationsFilter }).promise;
         return mend(canvas);
       })();
@@ -99,7 +102,7 @@ export class Source {
 
   // Finds pictures and vector drawings by following the drawing operators.
   figures(ol, vp, items) {
-    let ctm = vp.transform; const stack = []; const boxes = [];
+    let ctm = vp.transform; const stack = []; const boxes = []; let shown = 0, said = 0; // pictures and pieces of text drawn so far
     const PW = vp.width, PH = vp.height;
     const push = (r, kind, id) => {
       const v = Util.transform(ctm, [1, 0, 0, 1, 0, 0]);
@@ -107,7 +110,7 @@ export class Source {
       const b = { x0: Math.max(0, Math.min(...pts.map(p => p[0]))), x1: Math.min(PW, Math.max(...pts.map(p => p[0]))), y0: Math.max(0, Math.min(...pts.map(p => p[1]))), y1: Math.min(PH, Math.max(...pts.map(p => p[1]))) };
       if (!(b.x1 >= b.x0 && b.y1 >= b.y0)) return;
       if (area(b) > 0.8 * PW * PH) { this.lastBackdrop = kind; return; }
-      boxes.push({ ...b, n: 1, img: kind === 'img', id });
+      boxes.push({ ...b, n: 1, img: kind === 'img', id, k: shown, at: said });
     };
     const unit = [0, 0, 1, 1];
     for (let i = 0; i < ol.fnArray.length && boxes.length < 6000; i++) {
@@ -118,17 +121,18 @@ export class Source {
         case OPS.transform: ctm = Util.transform(ctm, a); break;
         case OPS.paintFormXObjectBegin: stack.push(ctm); if (a?.[0]) ctm = Util.transform(ctm, a[0]); break;
         case OPS.paintFormXObjectEnd: ctm = stack.pop() || ctm; break;
-        case OPS.paintImageXObject: case OPS.paintInlineImageXObject: case OPS.paintImageMaskXObject: push(unit, 'img', typeof a[0] === 'string' ? a[0] : ''); break;
+        case OPS.paintImageXObject: case OPS.paintInlineImageXObject: case OPS.paintImageMaskXObject: push(unit, 'img', typeof a[0] === 'string' ? a[0] : ''); shown++; break;
+        case OPS.showText: said++; break;
         case OPS.constructPath: if (a[0] !== OPS.endPath && a[2]) push(a[2], 'path'); break;
       }
     }
     // Merge neighbours into whole figures.
-    const cl = [], cells = boxes.filter(b => !b.img);
+    const cells = boxes.filter(b => !b.img), gather = boxes => { const cl = [];
     for (let b of boxes) {
       if (!b.img && (b.x1 - b.x0 < 0.5 && b.y1 - b.y0 < 0.5)) continue;
-      for (let k = cl.length - 1; k >= 0; k--) if (near(cl[k], b, 7)) { const c = cl.splice(k, 1)[0]; b = { ...join(b, c), n: b.n + c.n, img: b.img || c.img }; k = cl.length; }
+      for (let k = cl.length - 1; k >= 0; k--) if (near(cl[k], b, 7)) { const c = cl.splice(k, 1)[0]; b = { ...join(b, c), n: b.n + c.n, img: b.img || c.img, m: [...(b.m || [b]), ...(c.m || [c])] }; k = cl.length; }
       cl.push(b);
-    }
+    } return cl; }, cl = gather(boxes);
     const inside = (r, t) => { const x = (t.x0 + t.x1) / 2, y = (t.y0 + t.y1) / 2; return x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1; };
     const grids = cl.filter(c => !c.img && c.n > 3 && c.x1 - c.x0 > 120 && c.y1 - c.y0 > 40).map(c => grid(c, cells.filter(b => inside(c, b) || near(c, b, 0.5)), items)).filter(Boolean);
     const figs = cl.filter(c => {
@@ -139,7 +143,7 @@ export class Source {
       const long = t.filter(i => i.str.length > 34).reduce((s, i) => s + i.str.length, 0);
       return long < 160;
     });
-    const pics = figs.map(f => ({ ...f }));
+    const pics = figs.flatMap(f => apart(f, items, gather));
     // Pull in short labels hugging the figure (axis ticks, callouts).
     for (const f of figs) for (let pass = 0; pass < 2; pass++) for (const t of items)
       if (t.str.length < 22 && !BULLET.test(t.str + ' ') && !/^(fig|table|plate|chart)/i.test(t.str) && !inside(f, t) && near(f, t, 9) && !items.some(o => o !== t && Math.abs(o.base - t.base) < 3 && o.x0 < t.x1 + 14 && t.x0 < o.x1 + 14 && o.str.length > 26 && !inside(f, o))) Object.assign(f, join(f, t));
@@ -188,6 +192,20 @@ export class Source {
     }
     return out;
   }
+}
+
+// On a slide, a box of text with a picture laid over it is text and a picture,
+// and photographs that overlap are printed one by one, each whole.
+function apart(f, items, gather) {
+  if (!f.img || !f.m) return [{ ...f }]; const whole = (r, t) => t.x0 > r.x0 - 2 && t.x1 < r.x1 + 2 && t.y0 > r.y0 - 3 && t.y1 < r.y1 + 3;
+  const imgs = f.m.filter(b => b.img), panels = f.m.filter(b => !b.img && b.y1 - b.y0 > 14 && items.some(t => t.str.length > 30 && /\p{L}{3,}\s+\p{L}{3,}/u.test(t.str) && whole(b, t) && !imgs.some(i => whole(i, t))));
+  const rest = panels.length ? gather(f.m.filter(b => b.img || !panels.includes(b) && !panels.some(p => whole(p, b)))).filter(c => c.img) : [f];
+  return rest.flatMap(c => {
+    const l = (c.m || [c]).filter(b => b.img).sort((a, b) => a.k - b.k), cross = (a, b) => Math.max(0, Math.min(a.x1, b.x1) - Math.max(a.x0, b.x0)) * Math.max(0, Math.min(a.y1, b.y1) - Math.max(a.y0, b.y0));
+    const laid = (a, b) => { const s = cross(a, b) / Math.min(area(a), area(b)); return s > 0.04 && s < 0.9 && Math.min(area(a), area(b)) > 3000; };
+    if (l.length < 2 || l.length > 6 || !l.every((a, i) => l.some((b, j) => i !== j && laid(a, b)))) return [{ ...c }];
+    return l.map((a, i) => ({ ...a, over: l.slice(i + 1).filter(b => cross(a, b) > 0).map(b => 'i' + b.k) }));
+  });
 }
 
 // Some dark slides stop a hair short of the page's edge, which shows as a white
