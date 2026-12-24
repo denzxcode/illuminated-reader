@@ -170,7 +170,7 @@ export function tools(app) {
 
   /* ---------- what to do with selected words ---------- */
   function chosen() { const L = app.mode === 'book' ? whole().words : [2 * app.spread - 1, 2 * app.spread].flatMap(wordsAt); return said(L.filter(w => w.id >= sel[0] && w.id <= sel[1])); }
-  function offer(e) { const m = $('mark'); m.hidden = false; const b = m.getBoundingClientRect(); m.style.left = clamp(e.clientX - b.width / 2, 8, innerWidth - b.width - 8) + 'px'; m.style.top = clamp(Math.min(e.clientY, g?.sy ?? 1e4) - b.height - 24, 8, innerHeight - b.height - 90) + 'px'; }
+  function offer(e) { const m = $('mark'); m.hidden = false; const b = m.getBoundingClientRect(); m.style.left = clamp(e.clientX - b.width / 2, 8, innerWidth - b.width - 8) + 'px'; m.style.top = clamp(Math.min(e.clientY, g?.sy ?? 1e4) - b.height - 24, 8, innerHeight - b.height - $('hud').offsetHeight - 14) + 'px'; }
   const finish = () => { sel = null; $('mark').hidden = true; redraw(); };
   $('copy').onclick = async () => { try { await navigator.clipboard.writeText(chosen()); app.notice('Copied'); setTimeout(() => app.notice(''), 1400); } catch { app.notice('The browser would not allow copying.', true); } finish(); };
   $('hl').onclick = () => { add(remark('hl', sel)); finish(); }; $('ul').onclick = () => { add(remark('ul', sel)); finish(); };

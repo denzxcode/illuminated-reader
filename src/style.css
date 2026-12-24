@@ -16,7 +16,7 @@ svg { width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width:
 #hud > :last-child { justify-self: end; gap: 14px; } #hud > :first-child { justify-self: start; }
 [aria-pressed=true]:not([aria-label="Step back"]) { text-decoration: underline; text-decoration-thickness: 1.5px; text-underline-offset: 6px; }
 .views { display: flex; } .views button[aria-pressed=false] { color: var(--soft); }
-#pager p { margin: 0; width: 176px; text-align: center; } #count { display: block; font-weight: 400; font-size: 21px; line-height: 1.15; } #sub { display: block; font-size: 14px; min-height: 17px; color: var(--soft); }
+#pager p { margin: 0; min-width: 176px; text-align: center; white-space: nowrap; } #count { display: block; font-weight: 400; font-size: 21px; line-height: 1.15; } #sub { display: block; font-size: 14px; min-height: 17px; color: var(--soft); }
 #type { position: relative; } .pop { position: absolute; right: 0; top: 48px; padding: 10px; background: var(--card); box-shadow: 0 0 0 1px var(--line), 0 14px 40px rgb(0 0 0 / .22); }
 .pop > div { display: flex; } .pop > div + div { border-top: 1px solid var(--line); margin-top: 8px; padding-top: 8px; } .pop button { flex: 1; } .sizes button { align-items: baseline; padding-top: 6px; line-height: 1; }
 .chip { width: 17px; height: 23px; box-shadow: 0 0 0 1px var(--soft); } .white { background: #f4f3ef; } .black { background: #1a1a1b; }
@@ -38,9 +38,10 @@ dialog > footer { border-top: 1px solid var(--line); padding: 10px 30px 14px; co
 @media (pointer: coarse) { #glass { display: none; } }
 @media (max-width: 860px) {
   #top, #hud { padding-inline: 6px; } #hud > :last-child { gap: 0; } #top > *, #hud > * { gap: 0; } #top button > span, #hud button > span, summary > span { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  #pager p { width: 116px; } #count { font-size: 18px; } #sub { font-size: 13px; } #hud button { padding: 0 6px; }
+  #count { font-size: 18px; } #sub { font-size: 13px; } #hud button { padding: 0 6px; }
   #hud button[aria-pressed=true]::after, #top [aria-pressed=true]::after { content: ''; position: absolute; width: 20px; height: 1.5px; margin-top: 32px; background: currentColor; }
   #side { left: 8px; right: 8px; width: auto; top: auto; height: 56dvh; bottom: 76px; } #pens { left: 8px; bottom: 76px; } #books { padding-inline: 18px; gap: 22px 18px; grid-template-columns: repeat(auto-fill, minmax(118px, 1fr)); }
 }
-@media (max-width: 400px) { #hud button { min-width: 38px; padding: 0 3px; } #pager p { width: 104px; } #hud { padding-inline: 2px; } }
+/* Phones: the page numbers get a line of their own above the buttons. */
+@media (max-width: 520px) { #hud { padding-top: 46px; } #pager p { position: absolute; inset: 4px 0 auto; pointer-events: none; } #side, #pens { bottom: 100px; } #notice { bottom: 112px; } }
 @media (prefers-reduced-motion: reduce) { * { transition-duration: .01s !important; } }

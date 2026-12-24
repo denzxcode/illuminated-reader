@@ -62,7 +62,7 @@ export class Stage {
     const m = this.mouse; m.sx = lerp(m.sx, m.x, k * 0.6); m.sy = lerp(m.sy, m.y, k * 0.6);
     const par = calm.matches || this.steady ? 0 : 1 - this.focusTarget;
     const wideAll = nar ? 4.75 : 6.2, over = Math.max((nar ? 5.2 : 4.0) / (2 * T), wideAll / (2 * T * this.aspect)) + 0.6;
-    const hud = 74 / innerHeight, top = (nar ? 0 : 48) / innerHeight, rw = nar ? W + 0.12 : W * 2 + 0.36, read = Math.max((H + 0.1) / (2 * T * (1 - hud - top - (nar ? 0.02 : 0))), rw / (2 * T * wide));
+    const hud = (innerWidth > 520 ? 74 : 98) / innerHeight, top = (nar ? 0 : 48) / innerHeight, rw = nar ? W + 0.12 : W * 2 + 0.36, read = Math.max((H + 0.1) / (2 * T * (1 - hud - top - (nar ? 0.02 : 0))), rw / (2 * T * wide));
     const reading = this.focusTarget; const cx = lerp(W * 0.42, 0, openness);
     const goal = reading ? { az: 0, pol: 0.012, dist: read / v.zoom, x: this.readX + v.x, y: 0.42, z: v.z + 0.5 * (hud - top) * 2 * T * read / v.zoom } : { az: v.az + m.sx * 0.07 * par, pol: v.pol + m.sy * 0.045 * par, dist: over / v.zoom, x: cx, y: 0.15, z: nar ? 0.35 : 0.05 };
     goal.x += ins / 2 / innerHeight * 2 * T * goal.dist * Math.cos(goal.az); goal.z -= ins / 2 / innerHeight * 2 * T * goal.dist * Math.sin(goal.az);

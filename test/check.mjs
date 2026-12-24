@@ -132,6 +132,19 @@ const tests = {
     await p.setViewportSize({ width: 390, height: 844 }); await ready(p); await p.evaluate(() => __reader.goTo(3)); await p.waitForTimeout(700); await ready(p); await p.click('#focus'); await p.waitForTimeout(1500); await p.keyboard.press('ArrowRight'); await p.waitForTimeout(400); const side = () => p.evaluate(() => [__reader.s.spread, __reader.app.side].join()), was = await side(); ok(was === '2,1', 'on the right-hand page: ' + was); await p.waitForTimeout(700); await p.reload(); await ready(p); ok(await side() === was, `reopened at ${await side()}, was ${was}`);
     await find(p, 'pitcher'); await p.click('#list .hit'); await p.waitForTimeout(1800); ok(await p.getAttribute('#find', 'aria-pressed') !== 'true', 'Find is no longer pressed'); await p.keyboard.press('Escape'); await p.waitForTimeout(200); ok(await p.isHidden('#side'), 'Escape does not bring the panel back');
   },
+  async 'the bottom bar fits every screen width, with long page numbers on one line'(p, ok) {
+    await ready(p); for (const width of [320, 360, 390, 412, 480, 520, 521, 600, 860, 861, 1000]) {
+      await p.setViewportSize({ width, height: 800 }); await p.waitForTimeout(150);
+      const r = await p.evaluate(() => {
+        const c = document.getElementById('count'), s = document.getElementById('sub'), was = [c.textContent, s.textContent]; c.textContent = '1234–1235 of 1500+'; s.textContent = 'PDF page 998–999 of 1200';
+        const box = e => { const q = document.createRange(); q.selectNodeContents(e); return q.getBoundingClientRect(); }, lines = e => Math.round(box(e).height / parseFloat(getComputedStyle(e).fontSize) / 1.2);
+        const all = [...document.querySelectorAll('#hud button')].map(e => e.getBoundingClientRect()), rects = [...all, box(c), box(s)], hit = (a, b) => a.left < b.right - .5 && b.left < a.right - .5 && a.top < b.bottom - .5 && b.top < a.bottom - .5;
+        const out = { lines: [lines(c), lines(s)], off: rects.filter(q => q.left < -.5 || q.right > innerWidth + .5 || q.bottom > innerHeight + .5).length, over: rects.filter((a, i) => rects.some((b, j) => j > i && hit(a, b))).length, small: all.filter(q => q.width < 43.5 || q.height < 43.5).length };
+        [c.textContent, s.textContent] = was; return out;
+      });
+      ok(r.lines.join() === '1,1' && !r.off && !r.over && !r.small, width + ' px: ' + JSON.stringify(r));
+    }
+  },
   async 'the space bar opens the Paper menu instead of turning the page'(p, ok) {
     await ready(p); await p.focus('#type summary'); await p.keyboard.press('Space'); await p.waitForTimeout(1200); ok(await at(p) === 0, 'page stayed'); ok(await p.evaluate(() => document.getElementById('type').open), 'menu open');
   },
