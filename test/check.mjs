@@ -183,6 +183,14 @@ const tests = {
     await p.locator('.noted', { hasText: 'Smallest' }).locator('button', { hasText: 'Remove' }).click(); ok((await marks()).length === 1, 'removed'); await p.click('#notice button'); ok((await marks()).some(m => m.note?.includes('neaps')), 'and brought back');
     await p.evaluate(() => __reader.setSize(1.45)); await p.waitForTimeout(1500); await ready(p); await p.waitForTimeout(700); await p.reload(); await ready(p); ok((await marks()).length === 2, 'both there after a reload'); await p.click('#notes'); ok(await p.locator('#list textarea').count() === 2, 'and in the list');
   },
+  async 'words and note signs by the outer edge answer to the mouse while the edge is lifted'(p, ok) {
+    await p.setViewportSize({ width: 1300, height: 800 }); await ready(p); await p.evaluate(() => __reader.goTo(5)); await p.waitForTimeout(700); await ready(p); await p.click('#focus'); await p.waitForTimeout(2600); const was = await at(p);
+    const [i, n, t] = await p.evaluate(() => { const i = 2 * __reader.s.spread - 1, w = __reader.hands.wordsAt(i), n = w.findIndex((q, k) => q.x < 160 && q.t.length > 2 && w[k + 1]?.y === q.y); return [i, n, w[n].t + ' ' + w[n + 1].t]; });
+    const a = await wordAt(p, i, n), z = await wordAt(p, i, n + 1); await p.mouse.move(a[0] - 3, a[1]); await p.waitForTimeout(700); ok(await p.evaluate(() => __reader.book.flights.some(f => f.peek)), 'the edge is lifted'); await drag(p, a, z); ok(await p.isVisible('#mark'), 'words chosen'); if (await p.isVisible('#mark')) await p.click('#note'); await p.keyboard.type('By the edge'); await p.waitForTimeout(600);
+    ok(await p.evaluate(() => __reader.s.doc.rec.marks[0]?.say) === t, 'the words under the mouse: ' + t); await p.click('#close'); await p.waitForTimeout(1500); await ready(p);
+    const y = await p.evaluate(([i, n]) => { const w = __reader.hands.wordsAt(i)[n]; return w.y + w.h / 2; }, [i, n]), s = await p.evaluate(y => { const { stage, book } = __reader, pos = book.leftPage.pos.array, N = pos.length / 3, W = Math.abs(pos[(N - 1) * 3]), v = book.group.position.clone().set((62 / 1400 - 1) * W, book.root, (y / 1948 - 0.5) * pos[(N - 1) * 3 + 2] * 2).project(stage.camera); return [(v.x + 1) / 2 * innerWidth, (1 - v.y) / 2 * innerHeight]; }, y);
+    await p.mouse.move(s[0] + 2, s[1]); await p.waitForTimeout(700); await p.mouse.click(...s); await p.waitForTimeout(1200); ok(await p.isVisible('#list textarea') && await at(p) === was, 'the sign opens its note and the page stays');
+  },
   async 'the space bar opens the Paper menu instead of turning the page'(p, ok) {
     await ready(p); await p.focus('#type summary'); await p.keyboard.press('Space'); await p.waitForTimeout(1200); ok(await at(p) === 0, 'page stayed'); ok(await p.evaluate(() => document.getElementById('type').open), 'menu open');
   },

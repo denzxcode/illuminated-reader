@@ -105,7 +105,8 @@ export function tools(app) {
   const flat = e => { aimRay(e); return ray.ray.intersectPlane(plane, hit); };
   function pick(e) { // the spot on the printed page under the pointer
     if (app.spread < 0 || book.open < 1 || book.flights.some(f => !f.peek)) return null; aimRay(e); const on = [book.rightPage.front]; if (book.leftFace) on.push(book.leftPage.back);
-    const h = ray.intersectObjects(on, false)[0]; return h ? { i: h.object.face?.index, x: h.uv.x * PW, y: (1 - h.uv.y) * PH } : null;
+    const h = ray.intersectObjects(on, false)[0]; return h ? { i: peek ? 2 * app.spread - (h.object === book.rightPage.front ? 0 : 1) : h.object.face?.index, // a lifted edge bares the next page, but the hand is still on this one
+      x: h.uv.x * PW, y: (1 - h.uv.y) * PH } : null;
   }
   function wordNear(p, strict) {
     if (!p) return null; let best = null, d = Infinity; for (const w of wordsAt(p.i)) { const dy = Math.max(0, w.y - p.y, p.y - w.y - w.h), dx = Math.max(0, w.x - p.x, p.x - w.x - w.w), e = dy * 3 + dx; if (e < d) { d = e; best = w; } } return strict && d > 26 ? null : best;
@@ -118,7 +119,7 @@ export function tools(app) {
     const l = app.doc.set.leaves[p.i - 1], q = frame(p.i % 2 === 1), it = l?.items.find(t => t.k === 'fig' && p.x >= q.x + t.x && p.x <= q.x + t.x + t.w && p.y >= q.y + t.y && p.y <= q.y + t.y + t.h); return it ? { fig: it.fig } : null;
   }
   let opening; function visit(u, touch) { // a double click in the original view selects a word instead
-    clearTimeout(opening); if (u.note) return openNotes(u.note); if (u.fig) return app.look.picture(u.fig); if (touch) app.look.page(u.page); else opening = setTimeout(() => app.look.page(u.page), 280);
+    clearTimeout(opening); unpeek(); if (u.note) return openNotes(u.note); if (u.fig) return app.look.picture(u.fig); if (touch) app.look.page(u.page); else opening = setTimeout(() => app.look.page(u.page), 280);
   }
   const onScreen = (x, y, z) => (hit.set(x, y, z).project(stage.camera).x + 1) / 2 * innerWidth;
   const single = () => stage.focusTarget && stage.narrow;
@@ -144,7 +145,7 @@ export function tools(app) {
     }
     return focus ? 'none' : 'orbit';
   }
-  function selectFrom(w) { g.a = w; sel = [w.id, w.id]; redraw(); $('mark').hidden = true; return 'select'; }
+  function selectFrom(w) { unpeek(); g.a = w; sel = [w.id, w.id]; redraw(); $('mark').hidden = true; return 'select'; }
   function carry(e) { // the held page's edge stays under the hand
     const f = g.hold.leaf, dt = Math.max(8, e.timeStamp - g.t) / 1000, x = e.clientX, to = g.edge + (x - g.x0) * g.gain; g.vx += ((x - g.x) / dt * g.gain * stage.reach - g.vx) * 0.4; g.x = x; g.t = e.timeStamp;
     f.want = clamp(book.reach(f, (ex, ey) => onScreen(ex, ey, g.z) > to), 0.004, 0.996);
