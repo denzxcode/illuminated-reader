@@ -16,6 +16,13 @@ function fontStyle(name, o) {
   return { i: !!o.italic || /italic|obliq|cmti|sfti/i.test(name) || /Ital(?![a-z])/.test(name), b: !!o.bold || thick || /bold|semib|demib|cmbx|sfbx/i.test(name), m: /mono(?!t[yo])|courier|consol|menlo|cmtt|sftt/i.test(name), d: /dingbat|wingding|webding/i.test(name), x: /CMMI|CMSY|CMEX|MSBM|MSAM|math/i.test(name), e: /CMEX|MathExt/i.test(name) };
 }
 
+// Some fonts keep small capitals, old figures and joined letters under private codes, which print as nothing elsewhere.
+// Adobe's codes are the same in every font. Libertine and Biolinum, common in TeX books, have their own.
+const OWN = new Map(), own = (at, l) => l.forEach((t, i) => OWN.set(at + i, t)), AZ = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'], NUM = [...'0123456789'];
+own(0xe030, ['fb', 'ff', 'ffh', 'ffj', 'ffk', 'fft', 'fh', 'fj', 'fk', 'ft', 'ck', 'ch', 'tt', 'ct']); OWN.delete(0xe031); own(0xe048, ['Qu', 'Th', 'tz']); own(0xe051, AZ); OWN.set(0xe06d, '-').set(0xe0bd, '&').set(0xe042, 'tz').set(0xe00f, '0');
+own(0xe070, [...'ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖŒØÙÚÛÜÝÞŸ']); own(0xe097, [...'ĐĂĄĆČĎĘĚĞĹŁŃŇŊŐŔŘŚŞŠŢŦŮŰŹŻŽĽŤŢȘ']); for (const at of [0xe010, 0xe020, 0xe108, 0xe118]) own(at, NUM); for (const at of [0xe0c0, 0xe148]) own(at, AZ.map(c => c.toLowerCase()));
+const plain = (t, own) => /[\ue000-\uf7ff]/.test(t) ? t.replace(/[\uf721-\uf77a\uf7a1-\uf7fe]/g, c => String.fromCharCode(c.charCodeAt() - 0xf700).toUpperCase()).replace(/[\ue000-\ue1ff]/g, c => own && OWN.get(c.charCodeAt()) || c) : t;
+
 export class Source {
   constructor(pdf, info, task) {
     this.pdf = pdf; this.info = info; this.task = task;
@@ -24,6 +31,7 @@ export class Source {
     this.renders = new Map();
     this.bodySize = 0;
     this.texts = new Map();     // where the words are on each original page
+    this.pitch = new Map();     // how wide the letters of each font are
   }
   destroy() { this.renders.clear(); return this.task.destroy(); }
 
@@ -71,26 +79,27 @@ export class Source {
     return { n, w: vp.width, h: vp.height, items, figs, pics, grids, marks, bars, redo, backdrop: this.lastBackdrop, chars, unreadable: chars > 0 && junk / chars > 0.15 };
   }
   pieces(page, vp, tc, ol) {
-    const styles = {}, drawn = ol && this.link(tc.items, ol);
+    const styles = {}, drawn = ol && this.link(tc.items, ol); if (ol) this.measure(ol);
     for (const f of Object.keys(tc.styles)) {
       let name = tc.styles[f].fontFamily || '', o = {};
       try { if (page.commonObjs.has(f)) { o = page.commonObjs.get(f) || {}; name += ' ' + (o.name || ''); } } catch { /* unnamed font */ }
-      styles[f] = fontStyle(name, o);
+      styles[f] = fontStyle(name, o); styles[f].l = /libertin|biolinum/i.test(name); if (this.even(f)) { styles[f].m = true; styles[f].w = this.pitch.get(f).max / 1000; }
     }
     const items = [];
     let junk = 0, chars = 0;
     for (const [k, it] of tc.items.entries()) {
       if (!it.str || !it.str.trim()) continue;
+      const own = styles[it.fontName]?.l, said = plain(it.str, own);
       const m = Util.transform(vp.transform, it.transform);
       const size = Math.hypot(m[2], m[3]);
       if (size < 2 || Math.abs(m[1]) > 0.15 * Math.hypot(m[0], m[1])) continue; // rotated side-notes
       chars += it.str.length;
-      junk += (it.str.match(/[\u0000-\u0008\uE000-\uF8FF\uFFFD\u0590-\u08FF]/g) || []).length;
+      junk += (said.match(/[\u0000-\u0008\uE000-\uF8FF\uFFFD\u0590-\u08FF]/g) || []).length;
       // Trim padding spaces so the box covers the ink only.
       const sign = styles[it.fontName]?.d && /^[\p{L}\p{N}]$/u.test(it.str.trim()) ? '▪' : ''; // a font of signs, where a letter stands for an arrow or a tick
       const lead = it.str.length - it.str.trimStart().length, cw = it.width / it.str.length;
       const x0 = m[4] + lead * cw * 0.6;
-      items.push({ str: sign || drawn?.[k].words || it.str.trim(), x0, x1: Math.max(x0 + 1, m[4] + it.width - (it.str.length - it.str.trimEnd().length) * cw * 0.6), base: m[5], y0: m[5] - size * 0.78, y1: m[5] + size * 0.22, size, st: styles[it.fontName] || {}, fn: it.fontName, ...drawn?.[k] });
+      items.push({ str: sign || drawn?.[k].words && plain(drawn[k].words, own) || said.trim(), x0, x1: Math.max(x0 + 1, m[4] + it.width - (it.str.length - it.str.trimEnd().length) * cw * 0.6), base: m[5], y0: m[5] - size * 0.78, y1: m[5] + size * 0.22, size, st: styles[it.fontName] || {}, fn: it.fontName, ...drawn?.[k] });
       if (items.at(-1).st.e || it.str.trim() === '√' && items.at(-1).st.x) { // tall brackets and roots hang down from their line, and the wider they are the taller
         const t = items.at(-1), w = (t.x1 - t.x0) / size, k = /[()]/.test(t.str) ? [0.53, 0.66, 0.76] : /[[\]{}]/.test(t.str) ? [0.45, 0.5, 0.56] : null, h = k ? 1.2 + 0.6 * k.filter(v => w > v).length : t.st.e ? 1.6 : 1; t.y0 = t.base; t.y1 = t.base + size * h; t.base += size * (h / 2 + 0.25);
       }
@@ -100,6 +109,16 @@ export class Source {
     }
     return { items, chars, junk };
   }
+  // Program code is set in a font whose letters are all equally wide, whatever the font is called.
+  measure(ol) {
+    let font = ''; const stack = [];
+    ol.fnArray.forEach((f, i) => {
+      const a = ol.argsArray[i]; if (f === OPS.save) stack.push(font); else if (f === OPS.restore) font = stack.pop() ?? font; else if (f === OPS.setFont) font = a[0];
+      else if (f === OPS.showText) { let p = this.pitch.get(font); if (!p) this.pitch.set(font, p = { min: Infinity, max: 0, slim: false, broad: false, cjk: false }); for (const g of a[0]) { const c = g?.unicode; if (!c || !c.trim() || !(g.width > 0)) continue; p.min = Math.min(p.min, g.width); p.max = Math.max(p.max, g.width); p.slim ||= /^[fijlrtI]$/.test(c); p.broad ||= /^[mwMWGOQD]$/.test(c); p.cjk ||= /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(c); } }
+    });
+  }
+  // Only told once a slim and a broad letter have been seen. Chinese and Japanese books are set in even fonts too.
+  even(font) { const p = this.pitch.get(font); return !!p && p.slim && p.broad && !p.cjk && p.max - p.min < 2; }
   // Which drawing steps printed each piece of text, and in what colour.
   link(items, ol) {
     const flat = t => t.normalize('NFKC').replace(/\s+/g, ''), shows = []; let col = '', k = 0; const stack = [];
@@ -224,6 +243,7 @@ export class Source {
     items = items.filter(it => !inFig(it));
     const body = this.bodySize;
     if (r.backdrop === 'img') for (const t of items) if (t.size > body * 0.7 && t.size < body * 1.4) t.size = body; // sizes read from a scan are rough
+    if (!this.deck) items = columns(items);
     // Notes in the margin, small and outside the column, are read after the text beside them.
     const notes = aside(items, body, r.w); if (notes.length) items = items.filter(t => !notes.includes(t));
     const sums = fractions(items, r.bars, body), out = []; items = sums.items;
@@ -286,6 +306,22 @@ const furn = it => it.str.replace(/\d+/g, '#').trim() + '@' + Math.round(it.y0 /
 const table = (page, g) => { const rows = g.rows.map(r => r.map(cell => { const lines = []; for (const t of [...cell].sort((a, b) => a.base - b.base || a.x0 - b.x0)) { const l = lines.findLast(l => Math.abs(l[0].base - t.base) < t.size * 0.45); if (l) l.push(t); else lines.push([t]); }
   const runs = []; for (const l of lines) l.sort((a, b) => a.x0 - b.x0).forEach((t, k) => { const sp = !runs.length ? '' : !k || t.x0 - l[k - 1].x1 > 0.13 * t.size ? ' ' : '', i = !!t.st.i, b = !!t.st.b, last = runs.at(-1); if (last && last.i === i && last.b === b) last.t += sp + t.str; else runs.push({ t: sp + t.str, i, b }); }); return { text: runs.map(q => q.t).join(''), runs }; })); return { type: 'table', page, text: rows.flat().map(c => c.text).join('\n'), rows }; };
 const fig = (page, r) => ({ type: 'fig', page, rect: r, aspect: (r.x1 - r.x0) / (r.y1 - r.y0) });
+
+// A line of code printed in pieces is one line. Its letters stand on a grid, so each gap is a number of spaces,
+// unless the page has columns of its own, which the text around the code never crosses.
+function columns(items) {
+  const code = items.filter(t => t.st?.m && !t.fig).sort((a, b) => a.base - b.base || a.x0 - b.x0); if (code.length < 2) return items;
+  const prose = items.filter(t => t.str?.length > 30 && !t.st.m), gone = new Set(), made = new Map();
+  for (let i = 0, last = null; i < code.length; i++) {
+    const t = code[i], a = last && (made.get(last) || last), ch = t.size * (t.st.w || 0.6);
+    if (a && Math.abs(a.base - t.base) < 1 && Math.abs(a.size - t.size) < 0.2 && t.x0 > a.x1 - 1) {
+      const n = (t.x0 - a.x1) / ch, k = Math.round(n), clear = !items.some(o => o !== last && o !== t && !o.st?.m && o.x0 < t.x0 && o.x1 > a.x1 && o.y0 < t.base - 1 && o.y1 > t.base - 1);
+      if (clear && Math.abs(n - k) < 0.12 && (!!a.st.b === !!t.st.b && !!a.st.i === !!t.st.i || !items.some(o => o.st && !o.st.m && Math.abs(o.base - t.base) < 1)) && (k < 3 || !prose.length || prose.some(p => p.x0 < a.x1 && p.x1 > t.x0))) { made.set(last, { ...a, str: a.str + ' '.repeat(k) + t.str, x1: t.x1, y0: Math.min(a.y0, t.y0), y1: Math.max(a.y1, t.y1) }); gone.add(t); continue; }
+    }
+    last = t;
+  }
+  return items.filter(t => !gone.has(t)).map(t => made.get(t) || t);
+}
 
 function aside(items, body, W) {
   const main = items.filter(t => Math.abs(t.size - body) < body * 0.08 && t.str.length > 12), at = (l, q) => [...l].sort((a, b) => a - b)[Math.floor(l.length * q)]; if (main.length < 8) return [];
@@ -381,6 +417,7 @@ function paragraphs(items, body, page) {
   // The right edge of the column is where its own words end: small ones may stick out of a line.
   const X0 = Math.min(...lines.map(l => l.x0)), X1 = Math.max(...lines.map(l => Math.max(...l.items.filter(t => t.size > l.size * 0.87).map(t => t.x1)))), W = X1 - X0;
   const lead = median(lines.slice(1).map((l, i) => (l.base - lines[i].base) / l.size).filter(v => v > 0.8 && v < 2.2)) || 1.25;
+  const drop = median(lines.slice(1).map((l, i) => l.mono && lines[i].mono ? (l.base - lines[i].base) / l.size : 0).filter(v => v > 0.8 && v < 2.2)) || lead; // from one line of code to the next
   const leftEdge = median(lines.map(l => Math.round(l.x0)));
   const wide = lines.length >= 3;
   // A list of references: the first line of each entry stands out to the left, and the line above an inset one is full.
@@ -421,7 +458,7 @@ function paragraphs(items, body, page) {
       cur.lines.push(l);
     } else {
       cur = { type: 'p', page, runs: l.runs, lines: [l], tight, size: l.size };
-      if (l.mono) { cur.type = 'code'; cur.indent = (l.x0 - X0) / l.size; }
+      if (l.mono) { cur.type = 'code'; cur.indent = (l.x0 - X0) / l.size * 0.6 / (l.items[0].st.w || 0.6); cur.blank = !!pl?.mono && (l.base - pl.base) / l.size > drop * 1.6; }
       else if (mark) { cur.type = 'li'; cur.mark = mark[1]; l.runs[0].t = l.runs[0].t.slice(mark[0].length); if (!l.runs[0].t && l.runs.length > 1) l.runs.shift(); }
       else if (headingish(l)) cur.type = 'h';
       out.push(cur);
