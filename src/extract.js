@@ -209,11 +209,12 @@ export class Source {
     }
     if (!this.first.some(Boolean)) throw why;
     // Lines, boxes and small signs in the same place on most pages belong to the template.
-    const far = this.numPages > count + 8 ? [0.35, 0.55, 0.75, 0.95].map(f => Math.round(f * this.numPages)) : [], sample = this.first.filter(Boolean), late = []; for (const n of far) { const r = await get(n); if (r) late.push(r); }
+    const far = this.numPages > count + 8 ? [0.35, 0.55, 0.75, 0.95].map(f => Math.round(f * this.numPages)) : [], sample = this.first.filter(Boolean), found = []; for (const n of far) found.push(await get(n)); const late = found.filter(Boolean);
     const times = l => { const m = new Map(); for (const r of l) for (const k of new Set(r.marks)) m.set(k, (m.get(k) || 0) + 1); return m; }, all = times([...sample, ...late]), end = times(late);
     this.fixed = new Set([...all].filter(([k, c]) => c > 2 && c >= (sample.length + late.length) * 0.6 && (!late.length || end.get(k) > 1)).map(([k]) => k));
     this.bodySize = [...hist].sort((a, b) => b[1] - a[1])[0]?.[0] || 11;
     for (const [s, c] of seen) if (c >= 3) this.furniture.set(s, c);
+    this.folios = folios([...this.first.map((r, n) => r && [n, r]).filter(Boolean), ...far.map((n, i) => found[i] && [n, found[i]]).filter(Boolean)]);
     if (isDeck(this.first.filter(Boolean))) { this.deck = new Deck(this); this.template = this.first.filter(p => p?.backdrop === 'img' && (p.items.length || p.pics.length)).length > 2; }
     for (const r of sample) { Object.assign(r, r.redo()); delete r.redo; }
     if (this.deck) await this.deck.learn(this.first);
@@ -228,7 +229,7 @@ export class Source {
       if (l.length || r.photo || r.backdrop !== 'img' || n === 1 && this.deck.lead || this.deck.buildsUp(r, next)) return l; r.photo = true; return this.deck.blocks(r, next);
     }
     const whole = [{ type: 'fig', page: n, rect: { x0: 0, y0: 0, x1: r.w, y1: r.h }, aspect: r.w / r.h, whole: true }];
-    const edge = it => it.y1 < r.h * 0.1 || it.y0 > r.h * 0.9, stock = it => edge(it) && this.furniture.has(furn(it)), folio = it => edge(it) && /^[-–—\s]*(page\s*)?(\d{1,4}|[ivxl]{1,6})(\s*(of|\/)\s*\d+)?[-–—\s]*$/i.test(it.str);
+    const edge = it => it.y1 < r.h * 0.1 || it.y0 > r.h * 0.9, stock = it => edge(it) && this.furniture.has(furn(it)), folio = it => FOLIO.test(it.str) && (edge(it) || this.folios?.some(y => Math.abs(y - it.base) < 2.5) && alone(it, r.items));
     // A page number stands by itself; a number or a letter close to other words is part of a line.
     const kept = new Set(r.items.filter(it => !stock(it) && !folio(it))), loose = r.items.filter(it => !kept.has(it) && it.str.length < 5);
     for (let grew = true; grew;) { grew = false; for (const it of loose) if (!kept.has(it) && [...kept].some(o => { const d = Math.max(o.size, it.size) * 0.7; return o.x0 < it.x1 + d && it.x0 < o.x1 + d && o.y0 < it.y1 + 1.2 && it.y0 < o.y1 + 1.2; })) { kept.add(it); grew = true; } }
@@ -243,7 +244,7 @@ export class Source {
     items = items.filter(it => !inFig(it));
     const body = this.bodySize;
     if (r.backdrop === 'img') for (const t of items) if (t.size > body * 0.7 && t.size < body * 1.4) t.size = body; // sizes read from a scan are rough
-    if (!this.deck) items = columns(items);
+    if (!this.deck) items = columns(initials(items, body, this.first));
     // Notes in the margin, small and outside the column, are read after the text beside them.
     const notes = aside(items, body, r.w); if (notes.length) items = items.filter(t => !notes.includes(t));
     const sums = fractions(items, r.bars, body), out = []; items = sums.items;
@@ -307,6 +308,29 @@ const table = (page, g) => { const rows = g.rows.map(r => r.map(cell => { const 
   const runs = []; for (const l of lines) l.sort((a, b) => a.x0 - b.x0).forEach((t, k) => { const sp = !runs.length ? '' : !k || t.x0 - l[k - 1].x1 > 0.13 * t.size ? ' ' : '', i = !!t.st.i, b = !!t.st.b, last = runs.at(-1); if (last && last.i === i && last.b === b) last.t += sp + t.str; else runs.push({ t: sp + t.str, i, b }); }); return { text: runs.map(q => q.t).join(''), runs }; })); return { type: 'table', page, text: rows.flat().map(c => c.text).join('\n'), rows }; };
 const fig = (page, r) => ({ type: 'fig', page, rect: r, aspect: (r.x1 - r.x0) / (r.y1 - r.y0) });
 
+// Page numbers stand by themselves at one height, a little inside the page in some books, and count up with the pages.
+const FOLIO = /^[-–—\s]*(page\s*)?(\d{1,4}|[ivxl]{1,6})(\s*(of|\/)\s*\d+)?[-–—\s]*$/i, alone = (it, items) => !items.some(o => o !== it && o.y0 < it.y1 && it.y0 < o.y1);
+const count = t => { const m = FOLIO.exec(t)?.[2].toLowerCase(); if (!m) return 0; if (/\d/.test(m)) return +m; const v = [...m].map(c => ({ i: 1, v: 5, x: 10, l: 50 })[c]); return v.reduce((a, x, i) => a + (x < v[i + 1] ? -x : x), 0); };
+function folios(pages) {
+  const at = new Map(), out = [];
+  for (const [n, r] of pages) for (const it of r.items) if (FOLIO.test(it.str) && (it.y1 < r.h * 0.2 || it.y0 > r.h * 0.8) && alone(it, r.items) && !(it.y0 > r.h / 2 ? r.items.some(o => o.y0 > it.y1) : r.items.some(o => o.y1 < it.y0))) { const y = [...at.keys()].find(y => Math.abs(y - it.base) < 2.5) ?? it.base; at.set(y, [...at.get(y) || [], count(it.str) - n]); }
+  for (const [y, l] of at) if (l.length > 2 && l.some((v, i) => l.indexOf(v) !== i)) out.push(y);
+  return out;
+}
+// A big first letter that hangs down beside the first lines belongs to the word it begins, at the top.
+function initials(items, body, pages) {
+  let out = items;
+  for (const c of items) {
+    if (c.fig || !/^[“"‘'«]?\p{Lu}$/u.test(c.str || '') || c.size < body * 1.7) continue;
+    const by = items.filter(t => t !== c && !t.fig && t.str && t.size < c.size * 0.6 && t.x0 > c.x0 && t.x0 - c.x1 < body * 1.2 && t.x0 - c.x1 > -body * 0.5 && t.base > c.base - c.size * 0.9 && t.base < c.base + body * 0.35), top = by.reduce((a, t) => !a || t.base < a.base ? t : a, null);
+    if (!top || c.base - top.base < body * 0.7 || !by.some(t => Math.abs(t.base - c.base) < body * 0.35) || !/^\p{L}/u.test(top.str)) continue;
+    // "A" and "I" may be words of their own: then the next word is one that is used elsewhere, and the two together are not.
+    const next = /^\p{L}+/u.exec(top.str)[0].toLowerCase(), first = c.str.at(-1).toLowerCase(), words = new Set([items, ...(pages || []).filter(Boolean).map(r => r.items)].flat().filter(t => t !== top && t.str).flatMap(t => t.str.toLowerCase().match(/\p{L}+/gu) || []));
+    const apart = /[aio]/.test(first) && next.length > 1 && words.has(next) && !words.has(first + next);
+    out = out.filter(t => t !== c).map(t => t === top ? { ...t, str: c.str + (apart ? ' ' : '') + t.str, x0: c.x0, ops: [...(c.ops || []), ...(t.ops || [])] } : by.includes(t) && !by.some(o => o !== t && Math.abs(o.base - t.base) < 1 && o.x0 < t.x0) ? { ...t, x0: c.x0 } : t);
+  }
+  return out;
+}
 // A line of code printed in pieces is one line. Its letters stand on a grid, so each gap is a number of spaces,
 // unless the page has columns of its own, which the text around the code never crosses.
 function columns(items) {
