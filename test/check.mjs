@@ -4,7 +4,7 @@ import { chromium } from 'playwright-core';
 const url = process.env.URL || 'http://localhost:5199/', only = process.argv[2];
 // Without Edge or a graphics card: CHROMIUM=/path/to/chromium npm test. The scene is then drawn by the processor, so only now and then.
 const soft = process.env.CHROMIUM, b = await chromium.launch(soft ? { executablePath: soft, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] } : { channel: 'msedge', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] });
-const seldom = () => { const t = setInterval(() => { const s = window.__reader?.stage; if (!s) return; clearInterval(t); const draw = s.render.bind(s); let last = -1e9; s.render = m => { if (performance.now() - last < 1500) return; draw(m); last = performance.now(); }; }, 5); };
+const seldom = () => { const t = setInterval(() => { const s = window.__reader?.stage; if (!s) return; clearInterval(t); const draw = s.render.bind(s); let next = 0; s.render = m => { const t = performance.now(); if (t < next) return; draw(m); s.renderer.getContext().finish(); next = performance.now() + Math.max(1500, 6 * (performance.now() - t)); }; }, 5); };
 const settled = () => window.__reader?.s && !__reader.s.copying && __reader.s.spread >= 0 && !__reader.book.busy && __reader.s.pending === 0 && !__reader.app.loading;
 const slow = () => { window.__lag = 450; const s = __reader.s.doc.src, f = s.blocks.bind(s); s.blocks = async n => { await new Promise(r => setTimeout(r, window.__lag)); return f(n); }; };
 const isDoc = n => window.__reader?.s?.doc.src.numPages === n;
