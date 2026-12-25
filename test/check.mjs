@@ -305,6 +305,12 @@ const tests = {
     const l = await p.evaluate(async () => (await __reader.s.doc.src.blocks(1)).map(b => b.text).join(' ')); ok(l.includes('The letters were written after the Quarrel in MIT, 1986.'), 'read as: ' + l);
     ok((await find(p, 'written after')).startsWith('1 '), 'found by its letters');
   },
+  async 'a big first letter opens its own word, and page numbers stay out of the text'(p, ok) {
+    await ready(p); await p.setInputFiles('#file', 'test/opening.pdf'); await p.waitForFunction(isDoc, 4); await p.waitForFunction(settled, null, { timeout: 25000 });
+    const l = await p.evaluate(async () => { const out = []; for (let n = 1; n < 5; n++) out.push((await __reader.s.doc.src.blocks(n)).map(b => b.text)); return out; });
+    for (const [i, t] of ['THE FIRST PAGE begins with a big letter that hangs down beside', 'A fox came by, and the reader has to see that the letter stands', 'After that the letter belongs to the word that follows it, since', 'WE END HERE with a last page like the first one, on which there'].entries()) ok(l[i][0].startsWith(t), 'page ' + (i + 1) + ': ' + l[i][0]);
+    ok(!l.flat().some(t => /^([ivxl]+|\d+)$/.test(t)) && l.every(q => q.at(-1).endsWith('There were 12 of them in all.')), 'numbers: ' + JSON.stringify(l.map(q => q.at(-1))));
+  },
   async 'a page at rest is drawn as sharp as the screen allows, and a turning one is not'(p, ok) {
     await ready(p); await p.setViewportSize({ width: 390, height: 844 }); await ready(p);
     const l = await p.evaluate(async () => { const s = __reader.stage, r = s.renderer, wait = ms => new Promise(q => setTimeout(q, ms)), out = {}; Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true }); s.maxDpr = s.dpr = 1.75; s.pace = () => {}; s.render = s.detail; s.resize();
