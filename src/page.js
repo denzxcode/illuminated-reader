@@ -114,7 +114,10 @@ export class Setter {
     this.gapBefore(b);
     if (b.type === 'code') {
       const s = px * 0.62, f = `500 ${s}px Consolas, "Courier New", monospace`, x = Math.min(b.indent * s, W * 0.4); if (b.blank && this.leaf?.y) this.leaf.y += s * 0.7;
-      for (const l of breakLines(splitLong(this.recast(this.number(words([{ t: b.text }], 10), page), f), W - x), W - x, measure(f, ' '), 0)) { this.room(s * 1.35, page); this.put({ k: 'line', l: { ...l, x: l.x + x, last: true }, sp: measure(f, ' '), px: s, lh: s * 1.35, align: 'left' }, s * 1.35); }
+      // Spaces typed in a row stay, behind the word they follow, so that columns line up.
+      const ws = this.recast(this.number(words([{ t: b.text }], 10), page), f), gaps = [...b.text.trim().matchAll(/\s+/g)].map(m => m[0].length - 1); let n = -1;
+      ws.forEach((w, i) => { if (!w.tight) n++; if (gaps[n] > 0 && i < ws.length - 1 && !ws[i + 1].tight) { const p = w.p[0]; p.t += ' '.repeat(gaps[n]); w.w = p.w = measure(f, p.t); } });
+      for (const l of breakLines(splitLong(ws, W - x), W - x, measure(f, ' '), 0)) { this.room(s * 1.35, page); this.put({ k: 'line', l: { ...l, x: l.x + x, last: true }, sp: measure(f, ' '), px: s, lh: s * 1.35, align: 'left' }, s * 1.35); }
       this.lastType = 'code'; return;
     }
     this.since += b.text.length;
@@ -156,9 +159,12 @@ export class Setter {
   table(b) {
     const { s, w, pad, rows } = this.tableRows(b), lh = s * 1.24, sp = measure(font(null, s), ' '); if (this.leaf?.y) this.leaf.y += this.px * 0.45;
     rows.forEach((r, k) => {
-      const h = Math.max(...r.map(q => q.n)) * lh + s * 0.6; this.room(h, b.page); const top = this.leaf.y; let x = 0;
-      r.forEach((q, c) => { this.leaf.y = top + s * 0.2; for (const l of breakLines(splitLong(this.number(words(q.runs, s), b.page), w[c]), w[c], sp, 0)) this.put({ k: 'line', l: { ...l, x: l.x + x }, sp, px: s, lh, align: 'left' }, lh); x += w[c] + pad; });
-      this.leaf.y = top + h; this.leaf.items.push({ k: 'rule', y: top + h - s * 0.12, w: x - pad, bold: !k });
+      const n = Math.max(...r.map(q => q.n)), h = n * lh + s * 0.6, long = h > this.H, cells = r.map((q, c) => breakLines(splitLong(this.number(words(q.runs, s), b.page), w[c]), w[c], sp, 0)); this.room(long ? lh * 3 + s * 0.6 : h, b.page);
+      for (let from = 0; from < n;) { // a row longer than a page goes on over the next one
+        if (from) this.fresh(b.page); const top = this.leaf.y, fit = long ? Math.min(n - from, Math.floor((this.H - top - s * 0.6) / lh)) : n; let x = 0;
+        cells.forEach((q, c) => { this.leaf.y = top + s * 0.2; for (const l of q.slice(from, from + fit)) this.put({ k: 'line', l: { ...l, x: l.x + x }, sp, px: s, lh, align: 'left' }, lh); x += w[c] + pad; });
+        from += fit; this.leaf.y = top + fit * lh + s * 0.6; if (from >= n) this.leaf.items.push({ k: 'rule', y: this.leaf.y - s * 0.12, w: x - pad, bold: !k });
+      }
     }); this.leaf.y += this.px * 0.2; this.lastType = 'fig';
   }
   // How large a slide's picture is printed: in step with its size on the slide.

@@ -129,7 +129,7 @@ async function swapBook(src, name, id, kept) {
     book.openTarget = 0; stage.setFocus(false); spread = -1; doc = d; hud();
     const back = rec.place && (rec.place.pg > 1 || rec.place.i > 1) ? rec.place : null; if (back) mode = back.mode || 'book';
     // To reopen at a place, everything up to that spread has to be set first.
-    await copyUntil(d, () => d.set.leaves.length > 3 && (!back || mode === 'original' || d.set.wid > (back.w ?? 0) && d.pages.length >= back.pg && lastSpread() >= Math.ceil(indexOf(back) / 2)));
+    await copyUntil(d, () => d.set.leaves.length > 3 && (!back || mode === 'original' || (d.set.wid > (back.w ?? 0) || d.pages.length > back.pg + 2) && d.pages.length >= back.pg && lastSpread() >= Math.ceil(indexOf(back) / 2)));
     while (book.open > 0) await wait(30);
     book.setTitle(d.title, d.author, await foil(coverArt(d.title)).catch(() => null)); document.title = d.title;
     const i = back ? indexOf(back) : 0, s = Math.min(Math.ceil(i / 2), lastSpread()); await showStill(s); side = 1; aim(); hud();
@@ -145,11 +145,11 @@ async function copyUntil(d, enough) {
   while (d.pages.length < d.src.numPages && !enough()) {
     const n = d.pages.length + 1; let b = [];
     try { b = await d.src.blocks(n); await loadFonts(b.map(x => x.text || '').join('')); }
-    catch (e) { console.warn('Page', n, 'could not be read', e); b = [{ type: 'fig', page: n, rect: { x0: 0, y0: 0, x1: 612, y1: 792 }, aspect: 612 / 792, whole: true }]; }
+    catch (e) { console.warn('Page', n, 'could not be read', e); const { width: w, height: h } = await d.src.pdf.getPage(n).then(p => p.getViewport({ scale: 1 })).catch(() => ({ width: 612, height: 792 })); b = [{ type: 'fig', page: n, rect: { x0: 0, y0: 0, x1: w, y1: h }, aspect: w / h, whole: true }]; }
     if (doc !== d) return; d.pages.push(b); d.set.add(b);
     if (n % 4 === 0 || n === d.src.numPages) { hud(); notice(n < d.src.numPages && d.src.numPages > 12 ? `Setting page ${n} of ${d.src.numPages}` : ''); await wait(0); }
   }
-  if (d.pages.length === d.src.numPages && d.copying) { d.set.finish(); if (!d.set.leaves.length) d.set.fresh(1); d.copying = false; book.progress = progress(); hud(); notice(''); warm(); hands.placed(); }
+  if (d.pages.length === d.src.numPages && d.copying) { d.set.finish(); if (!d.set.leaves.length) d.set.fresh(1); d.copying = false; book.progress = progress(); hud(); notice(''); warm(); hands.placed(true); }
 }
 async function openFile(file) {
   if (!file) return;
@@ -163,12 +163,16 @@ async function openShelved(id) {
 }
 
 /* ---------- places ---------- */
+const holds = (l, w) => l.items.some(it => it.k === 'line' ? it.l.ws.some(q => q.id === w) : it.k === 'cap' && it.drop.id === w);
 const idsOf = l => { let a = Infinity, b = -1; for (const it of l?.items || []) for (const w of it.k === 'line' ? it.l.ws : it.k === 'cap' && it.drop.id !== undefined ? [it.drop] : []) if (w.id !== undefined) { a = Math.min(a, w.id); b = Math.max(b, w.id); } return [a, b]; };
 const pageAt = i => i <= 0 ? 0 : mode === 'original' ? Math.min(i, doc.src.numPages) : doc.set.leaves[Math.min(i, doc.set.leaves.length) - 1].page;
+// The leaf with a word on it. The numbers change when the reader learns to set a PDF
+// better, so the leaf has to belong to the PDF page the word was on.
+function leafWith({ pg, w }) { const L = doc.set.leaves, k = w >= 0 ? L.findIndex(l => holds(l, w)) : -1; return k >= 0 && L[k].page <= pg && L[k].pageEnd >= pg ? k + 1 : 0; }
 // Where a place is now: by word if the text has been set again, else by PDF page.
 function indexOf({ pg, w }) {
-  if (pg <= 0) return 0; if (mode === 'original') return Math.min(pg, doc.src.numPages); const L = doc.set.leaves; let k = -1;
-  if (w >= 0) k = L.findIndex(l => idsOf(l)[1] >= w); if (k < 0) k = L.findIndex(l => l.pageEnd >= pg); return k < 0 ? L.length : k + 1;
+  if (pg <= 0) return 0; if (mode === 'original') return Math.min(pg, doc.src.numPages); const L = doc.set.leaves, i = leafWith({ pg, w }); if (i) return i;
+  const k = L.findIndex(l => l.pageEnd >= pg); return k < 0 ? L.length : k + 1;
 }
 function placeAt(i) { const [a] = mode === 'book' && i > 0 ? idsOf(doc.set.leaves[i - 1]) : [Infinity]; return { i, pg: pageAt(i), w: a < Infinity ? a : undefined, mode }; }
 const here = () => spread <= 0 ? { i: 0, pg: 0, mode } : placeAt(stage.narrow && stage.focusTarget && side ? 2 * spread : Math.min(2 * spread - 1, bodyCount() || 1));
@@ -276,7 +280,7 @@ function bind() {
 /* ---------- start ---------- */
 const app = {
   get stage() { return stage; }, get book() { return book; }, get doc() { return doc; }, get spread() { return spread; }, get side() { return side; }, get mode() { return mode; }, get theme() { return theme; }, get loading() { return loading; }, get count() { return doc ? total() : 0; },
-  ready, readyFace, go, goTo, hold, indexOf, placeAt, here, save, notice, pageAt, openFile, openShelved, load, get look() { return look; }, get tool() { return hands.tool; },
+  ready, readyFace, go, goTo, hold, indexOf, leafWith, placeAt, here, save, notice, pageAt, openFile, openShelved, load, get look() { return look; }, get tool() { return hands.tool; },
 };
 async function start() {
   try { stage = new Stage($('view')); } catch (e) { document.body.classList.add('ready'); return notice('This reader needs WebGL, which is switched off or unavailable in this browser.', true); }

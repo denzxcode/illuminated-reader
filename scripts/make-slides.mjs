@@ -1,6 +1,6 @@
 // Makes test/slides.pdf: a small deck with the faults real ones have (shadowed words,
 // a header on every slide, typed asterisks, loose formulas, labels across photographs).
-import { PDFDocument, StandardFonts, rgb } from 'pdf-lib'; import { createCanvas } from '@napi-rs/canvas'; import { writeFileSync } from 'node:fs';
+import { PDFDocument, StandardFonts, rgb, pushGraphicsState, popGraphicsState, concatTransformationMatrix, drawObject } from 'pdf-lib'; import { createCanvas } from '@napi-rs/canvas'; import { writeFileSync } from 'node:fs';
 const pdf = await PDFDocument.create(), T = await pdf.embedFont(StandardFonts.TimesRoman), I = await pdf.embedFont(StandardFonts.TimesRomanItalic), S = await pdf.embedFont(StandardFonts.Symbol), W = 794, H = 595;
 const yellow = rgb(1, 1, 0), red = rgb(1, 0.2, 0.2), pink = rgb(1, 0, 1), orange = rgb(1, 0.6, 0.4), grey = rgb(0.4, 0.4, 0.4);
 const c = createCanvas(400, 300), g = c.getContext('2d'); for (let i = 0; i < 300; i++) { g.fillStyle = `rgb(${90 + i / 3},${80 + i / 4},${70 + i / 5})`; g.fillRect(0, i, 400, 1); } g.fillStyle = '#ddd'; g.beginPath(); g.arc(200, 120, 60, 0, 7); g.fill(); const photo = await pdf.embedPng(c.toBuffer('image/png'));
@@ -65,4 +65,53 @@ writeFileSync('test/slides.pdf', await pdf.save({ useObjectStreams: false })); c
   // Words drawn as shapes: nothing in the file can be read as text.
   p = pdf.addPage([595, 842]); for (let i = 0; i < 400; i++) p.drawRectangle({ x: 60 + (i % 40) * 11, y: 760 - Math.floor(i / 40) * 30, width: 1 + i % 3, height: 7, color: k });
   writeFileSync('test/pages.pdf', await pdf.save({ useObjectStreams: false }));
+}
+// test/photos.pdf: slides exported as pictures, with nothing in them to read.
+// test/damaged.pdf: a deck on a picture background, where slide 4 is only a picture and slide 12 is broken.
+// test/broken.pdf: a long document with broken pages at its start and in its middle.
+{
+  const { PDFNumber, PDFName } = await import('pdf-lib'), shade = (r, g, b) => { const c = createCanvas(320, 180), q = c.getContext('2d'); q.fillStyle = `rgb(${r},${g},${b})`; q.fillRect(0, 0, 320, 180); q.fillStyle = '#fff'; q.fillRect(40 + r, 60, 60, 60); return c.toBuffer('image/png'); };
+  // Pages in groups of four, as most programs write them, and in place of the broken ones something that is not a page.
+  const save = async (pdf, name, broken = []) => {
+    await pdf.flush(); const c = pdf.context, refs = pdf.getPages().map(p => p.ref), top = pdf.catalog.get(PDFName.of('Pages')), kids = [];
+    for (let i = 0; i < refs.length; i += 4) { const part = refs.slice(i, i + 4), node = c.register(c.obj({ Type: 'Pages', Parent: top, Count: part.length, Kids: part })); for (const r of part) c.lookup(r).set(PDFName.of('Parent'), node); kids.push(node); }
+    c.lookup(top).set(PDFName.of('Kids'), c.obj(kids)); for (const n of broken) c.assign(refs[n - 1], PDFNumber.of(0)); writeFileSync(name, await pdf.save({ useObjectStreams: false, addDefaultPage: false, updateFieldAppearances: false }));
+  };
+  const full = async (pdf, r, g, b) => { const p = pdf.addPage([960, 540]); p.drawImage(await pdf.embedPng(shade(r, g, b)), { x: 0, y: 0, width: 960, height: 540 }); return p; };
+  let pdf = await PDFDocument.create(); for (let i = 0; i < 5; i++) await full(pdf, 40 * i, 90, 120); await save(pdf, 'test/photos.pdf');
+  pdf = await PDFDocument.create(); let A = await pdf.embedFont(StandardFonts.Helvetica); for (let n = 1; n <= 16; n++) { const p = await full(pdf, 20, 40, 60); if (n !== 4) { p.drawText('Harbour lights, number ' + n, { x: 60, y: 450, size: 40, font: A, color: rgb(1, 1, 1) }); p.drawText('The lamp on pier ' + n + ' is lit an hour before the tide turns.', { x: 60, y: 300, size: 22, font: A, color: rgb(1, 1, 1) }); } } await save(pdf, 'test/damaged.pdf', [12]);
+  pdf = await PDFDocument.create(); A = await pdf.embedFont(StandardFonts.TimesRoman); for (let n = 1; n <= 20; n++) { const p = pdf.addPage([595, 842]); for (let i = 0; i < 12; i++) p.drawText('Page ' + n + ', line ' + (i + 1) + ': the ferry crossed the harbour twice before the fog came down.', { x: 60, y: 740 - i * 16, size: 11, font: A }); } await save(pdf, 'test/broken.pdf', [3, 12]);
+}
+// test/forms.pdf: the same ruled form on five pages, a table with one very long cell, small code
+// at the end of long lines, and words over and under a line that are not fractions.
+{
+  const pdf = await PDFDocument.create(), T = await pdf.embedFont(StandardFonts.TimesRoman), C = await pdf.embedFont(StandardFonts.Courier), k = rgb(0, 0, 0); let p;
+  const at = (t, x, y, size = 11, font = T) => p.drawText(t, { x, y: 842 - y, size, font, color: k }), line = (x0, y0, x1, y1) => p.drawLine({ start: { x: x0, y: 842 - y0 }, end: { x: x1, y: 842 - y1 }, thickness: 0.8, color: k }), page = () => p = pdf.addPage([595, 842]);
+  const ruled = (X, Y) => { for (const y of Y) line(X[0], y, X.at(-1), y); for (const x of X) line(x, Y[0], x, Y.at(-1)); };
+  ['May', 'June', 'July', 'August', 'October'].forEach((m, n) => {
+    page(); at('Hours worked at the harbour in ' + m, 60, 90); const X = [60, 160, 260, 380, 530], Y = [120, 145, 170, 195, 220, 245, 270, 295]; ruled(X, Y);
+    ['Day', 'Start', 'End', 'Work done'].forEach((t, i) => at(t, X[i] + 6, 137)); ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'].forEach((d, i) => [d, 7 + (n + i) % 3 + '.30', 15 + (n + i) % 4 + '.00', ['Stones', 'Sand', 'Ropes', 'Paint'][(n + i) % 4] + ' in ' + m].forEach((t, j) => at(t, X[j] + 6, 162 + i * 25)));
+  });
+  page(); at('What each part of the work needs', 60, 40); const X = [60, 130, 530], Y = [50, 70, 800]; ruled(X, Y); at('Part', 66, 64); at('Notes', 136, 64); at('Wall', 66, 84); for (let i = 1; i <= 69; i++) at(i === 69 ? 'lastly rest' : 'row ' + i + ' of the wall needs ' + (i + 4) + ' stones from the quarry, sand from the beach and two people', 136, 82 + (i - 1) * 10.4, 10);
+  page(); ['Every tide the keeper writes the height of the water in the book and', 'then calls', 'the harbour office, where someone checks the number against the one', 'from the day before and says whether the gate may be opened or not.', 'On most days the gate is opened, and the boats that have been waiting', 'since the morning leave one after the other in the order they came.', 'If the numbers do not agree the keeper measures the water once more', 'and writes down both, with the time and the name of whoever was there.', 'A page of the book lasts about a week, and a full book is kept in the', 'office for ten years before it is given to the museum on the hill.'].forEach((t, i) => at(t, 60, 90 + i * 15)); at('readTide()', 60 + T.widthOfTextAtSize('since the morning leave one after the other in the order they came.', 11) + 3, 165, 9, C); at('openGate()', 60 + T.widthOfTextAtSize('and writes down both, with the time and the name of whoever was there.', 11) + 3, 195, 9, C);
+  page(); at('The two groups were measured on the same day, and both are given here.', 60, 90); at('Group A', 200, 130); line(198, 134, 246, 134); at('Mean SD', 199, 147); at('Jane Doe', 202, 230); line(196, 234, 252, 234); at('Signature', 201, 247);
+  at('The speed of the ferry is v =', 60, 330); at('distance', 196, 322, 9); line(195, 326.5, 230, 326.5); at('time', 204, 337, 9); at('as before.', 236, 330);
+  // A table of fees with joined headings, on a page with a coloured band and rows of dots right up to the table.
+  page(); p.drawRectangle({ x: 0, y: 622, width: 595, height: 220, color: rgb(0.96, 0.96, 0.96) }); for (let y = 100; y < 235; y += 12) for (let x = 5; x < 595; x += 12) p.drawRectangle({ x, y: 842 - y, width: 1.4, height: 1.4, color: rgb(0.8, 0.8, 0.8) });
+  p.drawRectangle({ x: 44, y: 842 - 512, width: 508, height: 344, color: rgb(0.1, 0.75, 0.95) }); at('Fees for boats that live here', 180, 184); at('Fees for all other boats', 380, 184); at('Name', 60, 184); const W = [50, 170, 230, 290, 350, 410, 470, 546]; ['Berth', 'Water', 'Total', 'Berth', 'Water', 'Total'].forEach((t, i) => at(t, W[i + 1] + 8, 204));
+  for (let r = 0; r < 14; r++) for (let c = 0; c < 7; c++) { p.drawRectangle({ x: W[c], y: 842 - 232 - r * 20, width: W[c + 1] - W[c], height: 20, color: rgb(0.85, 0.95, 1), borderColor: k, borderWidth: 0.6 }); at(c ? String(10 + c) + ',' + (100 + r * 37) : ['Swallow', 'Amazon', 'Curlew', 'Heron', 'Gannet', 'Plover', 'Dunlin'][r % 7] + (r > 6 ? ' the second' : ''), W[c] + 6, 226 + r * 20); }
+  writeFileSync('test/forms.pdf', await pdf.save({ useObjectStreams: false }));
+}
+// test/typed.pdf: a deck set in a typewriter font from beginning to end.
+// test/icons.pdf: a row of the same small picture before two photographs that overlap, and code with deep indents and comments in a column.
+{
+  let pdf = await PDFDocument.create(), C = await pdf.embedFont(StandardFonts.Courier), B = await pdf.embedFont(StandardFonts.CourierBold), p; const k = rgb(0, 0, 0), at = (t, x, y, size, font) => p.drawText(t, { x, y: 540 - y, size, font, color: k });
+  'one two three four'.split(' ').forEach(n => { p = pdf.addPage([960, 540]); at('Lesson ' + n, 60, 70, 40, B); at('- The first boat of lesson ' + n + ' leaves the harbour', 60, 160, 22, C); at('  before the sun is up', 60, 188, 22, C); at('- Another boat follows', 60, 230, 22, C); });
+  p = pdf.addPage([960, 540]); at('Lesson five', 60, 70, 40, B); ['for (let i = 0; i < 3; i++) {', '  boats[i].leave();', '}'].forEach((t, i) => at(t, 60, 160 + i * 28, 22, C)); writeFileSync('test/typed.pdf', await pdf.save({ useObjectStreams: false }));
+  pdf = await PDFDocument.create(); C = await pdf.embedFont(StandardFonts.Courier); const H = await pdf.embedFont(StandardFonts.Helvetica), png = async col => { const c = createCanvas(40, 30), q = c.getContext('2d'); q.fillStyle = col; q.fillRect(0, 0, 40, 30); return pdf.embedPng(c.toBuffer('image/png')); }, icon = await png('#208040'), red = await png('#c03020'), blue = await png('#2040c0');
+  p = pdf.addPage([960, 540]); at('Ropes and knots', 60, 200, 60, H); at('A short course', 60, 280, 30, H);
+  p = pdf.addPage([960, 540]); at('Two harbours', 60, 70, 40, H); const key = p.node.newXObject('Icon', icon.ref); // as Word writes them: one step each, which the reader's PDF library packs into one
+  for (let i = 0; i < 4; i++) p.pushOperators(pushGraphicsState(), concatTransformationMatrix(20, 0, 0, 20, 60 + i * 40, 400), drawObject(key), popGraphicsState()); p.drawImage(red, { x: 60, y: 60, width: 400, height: 260 }); p.drawImage(blue, { x: 380, y: 30, width: 400, height: 260 });
+  p = pdf.addPage([960, 540]); at('Steps in code', 60, 70, 40, H); [['let a = 1;          // first', 0], ['let bcd = 2;        // second', 0], ['tie(a);', 4], ['pull(b);', 18], ['let go;', 24]].forEach(([t, n], i) => at(t, 60 + n * 12, 160 + i * 26, 20, C));
+  p = pdf.addPage([960, 540]); at('The end', 60, 70, 40, H); at('Practise on a short rope first.', 60, 200, 24, H); writeFileSync('test/icons.pdf', await pdf.save({ useObjectStreams: false }));
 }

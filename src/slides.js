@@ -1,16 +1,14 @@
 // Reads slide decks. A slide is a few loose boxes, not a column of prose, so it
 // gets its own reader: repeated headers go, titles become chapters and headings,
 // bullets become lists, formulas stay whole, and each slide is kept together.
-const near = (a, b, d) => a.x0 - d < b.x1 && b.x0 - d < a.x1 && a.y0 - d < b.y1 && b.y0 - d < a.y1;
-const join = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
+import { median, near, join } from './boxes.js';
+
 const box = l => l.reduce(join), mid = r => (r.y0 + r.y1) / 2;
-const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
 const key = t => t.toLowerCase().replace(/\d+/g, '#').replace(/[^\p{L}\p{N}#]+/gu, ' ').trim();
 const LONE = /^[\u25A0-\u25B1\u25B4-\u25BC\u25BE-\u25FF\u2605\u2606\u2610-\u2612\u2713-\u2718\u2726-\u2767\u2794-\u27BE\u2B1B\u2B1C\u2B24\u0E4F\uF020-\uF0FF•◦▪▫●○■□◼◻◾▸◆➢➤▶►✓❖–—*·‣-]$/;
 const MARK = /^\s*(?:([\u25A0-\u25B1\u25B4-\u25BC\u25BE-\u25FF\u2605\u2606\u2610-\u2612\u2713-\u2718\u2726-\u2767\u2794-\u27BE\u2B1B\u2B1C\u2B24\u0E4F\uF020-\uF0FF•◦▪▫●○■□◼◻◾▸◆➢➤▶►✓❖–—·‣]|\*(?!\*)|-(?![\d-])|\.(?=\p{Lu}\p{Ll}))\s*|(\(?\d{1,2}[.)]|[a-z][.)])\s+)(?=\S)/u;
 const MATH = /[\u0391-\u03C9√∑∏∫∂∇∞≤≥±−×÷≈≠∝]/;
 const DEFINES = /^\p{L}[^\s=]{0,2}\s*=\s*\p{L}{3}/u; // "v = velocity", a line of its own
-const coded = s => /[;{}()<>=]/.test(s.text) && s.items.every(t => t.st.m); // a line of program code is never a header
 const longWords = t => (t.match(/\p{L}{4,}/gu) || []).length;
 const tidy = t => t.replace(/={1,}>/g, '→').replace(/-{3,}/g, '—').replace(/\s+([?!])/g, '$1').replace(/[ \t]+/g, ' ');
 
@@ -96,8 +94,9 @@ function formulas(items) {
   return groups.filter(g => (g.some(t => MATH.test(t.str)) || over(g)) && g.reduce((n, t) => n + t.str.length, 0) > 2 && !g.some(t => items.some(o => !g.includes(o) && longWords(o.str) && Math.abs(o.base - t.base) < t.size * 0.2 && (Math.abs(o.x0 - t.x1) < t.size * 3 || Math.abs(t.x0 - o.x1) < t.size * 3))));
 }
 
-// Program code: lines in a typewriter font, kept as they were typed.
-function listings(items) {
+// Program code: lines in a typewriter font, kept as they were typed. In a deck that
+// uses such a font for everything, half the lines have to look like code as well.
+function listings(items, all) {
   const rows = [], len = l => l.reduce((n, t) => n + t.str.length, 0);
   for (const t of [...items].sort((a, b) => a.base - b.base || a.x0 - b.x0)) { const r = rows.find(r => Math.abs(r[0].base - t.base) < t.size * 0.35); if (r) r.push(t); else rows.push([t]); }
   const lines = [], groups = [];
@@ -106,9 +105,10 @@ function listings(items) {
     if (len(l.filter(t => t.st.m)) < len(l) * 0.6 || !l[0].st.m) continue; const b = { ...box(l), items: l, base: l[0].base, size: median(l.map(t => t.size)) };
     const g = groups.findLast(g => { const p = g.at(-1); return b.base - p.base < b.size * 3.2 && Math.abs(b.size - p.size) < b.size * 0.15 && b.x0 < Math.max(...g.map(q => q.x1)) && b.x1 > Math.min(...g.map(q => q.x0)) - b.size * 6; }); if (g) g.push(b); else groups.push([b]);
   }
+  const said = g => g.map(l => l.items.map(t => t.str).join(' ')); if (all) return groups.filter(g => said(g).filter(t => /[;{}]|[=!<>]=|\w\(.*\)|\w = \S/.test(t)).length >= g.length / 2);
   return groups.filter(g => g.length > 1 || len(g[0].items) > 9 && /[;{}()<>=]/.test(g[0].items.map(t => t.str).join('')));
 }
-const typed = (g, page) => { const x = Math.min(...g.map(l => l.x0)), lead = median(g.slice(1).map((l, i) => l.base - g[i].base)); return g.map((l, i) => { const text = l.items.map((t, k) => (k ? ' '.repeat(Math.max(0, Math.round((t.x0 - l.items[k - 1].x1) / (l.size * 0.6)))) : '') + t.str).join(''); return { type: 'code', page, text, runs: [{ t: text, i: false, b: false }], size: l.size, indent: (l.x0 - x) / (l.size * 0.6), blank: i > 0 && l.base - g[i - 1].base > lead * 1.6 }; }); };
+const typed = (g, page) => { const x = Math.min(...g.map(l => l.x0)), lead = median(g.slice(1).map((l, i) => l.base - g[i].base)); return g.map((l, i) => { const text = l.items.map((t, k) => (k ? ' '.repeat(Math.max(0, Math.round((t.x0 - l.items[k - 1].x1) / (l.size * 0.6)))) : '') + t.str).join(''); return { type: 'code', page, text, runs: [{ t: text, i: false, b: false }], size: l.size, indent: (l.x0 - x) / l.size, blank: i > 0 && l.base - g[i - 1].base > lead * 1.6 }; }); };
 
 // Reading order: across the slide in bands, and down each column of a band that has them.
 function arrange(parts, S) {
@@ -132,7 +132,10 @@ export class Deck {
   // Goes through the words of the whole deck once, to learn what repeats.
   async learn(first) {
     const { src } = this, N = Math.min(src.numPages, 150), all = new Map(), lead = new Map(), after = new Map(), rects = new Map(), pages = []; let bold = 0, chars = 0;
-    for (let n = 1; n <= N; n++) pages.push(first[n] || await src.words(n));
+    for (let n = 1; n <= N; n++) pages.push(first[n] || await src.words(n).catch(() => null));
+    const some = pages.find(Boolean); pages.forEach((p, i) => { if (!p) pages[i] = { n: i + 1, w: some.w, h: some.h, items: [], pics: [], chars: 0 }; }); // a broken slide counts as an empty one
+    const letters = l => l.reduce((n, t) => n + t.str.length, 0), said = pages.flatMap(p => p.items); this.mono = letters(said.filter(t => t.st.m)) > letters(said) * 0.8;
+    const coded = s => (this.mono ? /[;{}]/ : /[;{}()<>=]/).test(s.text) && s.items.every(t => t.st.m); // a line of program code is never a header
     const segs = pages.map(p => segments(p.items));
     segs.forEach((l, i) => { for (const k of new Set(l.filter(s => (s.y1 < pages[i].h * 0.25 || s.y0 > pages[i].h * 0.88) && !coded(s)).map(s => key(s.text) + '@' + Math.round(s.y0 / pages[i].h * 12)))) all.set(k, (all.get(k) || 0) + 1); });
     for (const [k, c] of all) if (k[0] !== '@' && c >= Math.max(3, N * (/@(1[01]|12)$/.test(k) ? 0.35 : 0.65))) this.head.add(k.split('@')[0]);
@@ -171,7 +174,7 @@ export class Deck {
     // Words a picture was later laid over cannot be read on the slide, so the book prints them.
     const covered = t => t.ops?.length && pics.some(f => (f.m || [f]).some(b => b.img && b.at > Math.max(...t.ops) && Math.min(b.x1, t.x1) - Math.max(b.x0, t.x0) > W(t) * 0.5 && Math.min(b.y1, t.y1) - Math.max(b.y0, t.y0) > (t.y1 - t.y0) * 0.5));
     const inside = t => !title.has(t) && !covered(t) && pics.some(f => (Math.min(f.x1, t.x1) - Math.max(f.x0, t.x0)) > W(t) * 0.85 && Math.min(f.y1, t.y1) - Math.max(f.y0, t.y0) > (t.y1 - t.y0) * 0.95);
-    const code = listings(items.filter(t => !inside(t) && !title.has(t))), inCode = new Set(code.flatMap(g => g.flatMap(l => l.items)));
+    const code = listings(items.filter(t => !inside(t) && !title.has(t)), this.mono), inCode = new Set(code.flatMap(g => g.flatMap(l => l.items)));
     const math = formulas(items.filter(t => !inside(t) && !covered(t) && !inCode.has(t))), inMath = new Set(math.flat());
     for (const t of items) if (!inside(t) && !inMath.has(t) && !inCode.has(t)) words.push(t);
     const kept = new Set([...inMath, ...items.filter(inside)].map(t => t.of || t)), hide = r.items.filter(t => !kept.has(t)).flatMap(t => t.ops || []);

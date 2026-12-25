@@ -1,12 +1,19 @@
 // Fractions in ordinary documents. A PDF only draws a line with loose letters
 // over and under it. A formula on a line of its own is printed as a picture, whole;
 // a small fraction inside a sentence is written out, as in (x + 2)/(1 − x).
-const join = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
+import { join } from './boxes.js';
+
 const longWords = t => (t.match(/\p{L}{4,}/gu) || []).filter(w => !/^(sinh|cosh|tanh|arc\w+)$/.test(w)).length;
 const RAISED = '0123456789+-−=()nixT', UP = '⁰¹²³⁴⁵⁶⁷⁸⁹⁺⁻⁻⁼⁽⁾ⁿⁱˣᵀ', LOW = '₀₁₂₃₄₅₆₇₈₉₊₋₋₌₍₎';
 
 // The line over a square root starts at the sign's upper right corner.
 const root = (bar, items) => items.find(t => /√$/.test(t.str) && Math.abs(t.x1 - bar.x0) < t.size * 0.3 && bar.y0 > t.y0 - t.size * 0.5 && bar.y0 < t.y1);
+
+// Ordinary words over and under a line are a heading in a table, or a name to be signed.
+// They are a fraction only with a sign of arithmetic among them or right beside the line.
+// (Some fonts give the signs of a formula as letters of other scripts: those are not words.)
+const wordy = l => l.some(t => !t.st?.x && (t.str.match(/[\p{Script=Latin}\p{Script=Cyrillic}]{3,}|\p{Script=Han}{3,}/gu) || []).some(w => !/^(sin|cos|tan|cot|sec|csc|log|exp|lim|max|min|sup|inf|det|mod|gcd|sinh|cosh|tanh|arc\w+)$/i.test(w)));
+const sums = (items, bar, y, size) => items.some(t => !t.fig && Math.abs(t.base - y - size * 0.27) < size * 0.5 && (t.x1 < bar.x0 + 2 && bar.x0 - t.x1 < size * 1.5 && /[=+−×·÷<>≤≥≈∝±(-]$/.test(t.str) || t.x0 > bar.x1 - 2 && t.x0 - bar.x1 < size * 1.5 && /^[=+−×·÷<>≤≥≈∝±)-]/.test(t.str)));
 
 // What stands right over and right under a line: only words no wider than the line.
 export function halves(bar, items, bars = []) {
@@ -18,6 +25,7 @@ export function halves(bar, items, bars = []) {
   const den = on.filter(t => t.y0 > y - t.size * 0.35 && (t.frac ? t.y0 - y < t.size * 0.9 : t.base > y + t.size * 0.5 && t.base - y < t.size * 1.6) && !between(y, t.frac ? t.y0 : t.base - t.size * 0.6));
   if (!num.length || !den.length) return null; const a = num.reduce(join), b = den.reduce(join), size = Math.max(...num.concat(den).map(t => t.size));
   if (w > Math.max(a.x1 - a.x0, b.x1 - b.x0) + size * 1.3 || [num, den].some(l => longWords(l.map(t => t.str).join(' ')) > 2 || l.map(t => t.str).join('').length > 70)) return null;
+  if ((wordy(num) || wordy(den)) && !num.concat(den).some(t => /[=+−×÷√]/.test(t.str)) && !sums(items, bar, y, size)) return null;
   return { num, den, size };
 }
 

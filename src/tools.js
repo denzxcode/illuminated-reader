@@ -43,6 +43,13 @@ export function tools(app) {
     if (!m.t) return null; const { L, from } = around(m.pg, mode); let best = -1, d = Infinity; for (let i = L.s.indexOf(m.t, Math.max(0, from - 400)); i >= 0 && i < from + 40000; i = L.s.indexOf(m.t, i + 1)) { const e = Math.abs(i - from - m.o); if (e < d) { d = e; best = i; } else break; }
     return best < 0 ? null : [L.words[L.at[best]].id, L.words[L.at[best + m.t.length - 1]].id];
   }
+  // A pen line is kept beside a word, and knows the letters that follow, so it stays there
+  // when the words are numbered anew. An older one without letters stays on its PDF page.
+  function anchor(pg, w) { const { L, from } = around(pg, 'book'), c = L.at.findIndex(k => L.words[k].id === w); return c < 0 ? {} : { t: L.s.slice(c, c + 40), o: c - from }; }
+  function wordOf(m) {
+    const L = whole(), seen = L.found ??= new Map(), was = seen.get(m); if (was?.w === m.w) return was.id; let id = m.t ? locate(m, 'book')?.[0] : undefined;
+    if (id === undefined) { let d = Infinity; for (const w of L.words) if (w.pg === m.pg && Math.abs(w.id - m.w) < d) { d = Math.abs(w.id - m.w); id = w.id; } } seen.set(m, { w: m.w, id }); return id;
+  }
   function remark(k, [a, b]) {
     const first = Math.floor(a / PAGE), pg = app.mode === 'book' ? whole().words.find(w => w.id === a)?.pg : first; if (pg === undefined) return null; const { L, from } = around(pg);
     const s = L.at.findIndex(k => L.words[k].id >= a), e = L.at.findLastIndex(k => L.words[k].id <= b); if (s < 0 || e < s) return null; const w = L.words.slice(L.at[s], L.at[e] + 1);
@@ -56,7 +63,10 @@ export function tools(app) {
   /* ---------- notes ---------- */
   // A note belongs to a highlight, or to a page and the first word on it.
   const noted = m => m.k !== 'ink' && !!m.note?.trim(), kept = () => marks().filter(m => m.k === 'note' ? noted(m) : m.k !== 'ink');
-  const term = () => app.doc.src.deck ? 'slide' : 'PDF page', leafOf = m => m.pg > (app.mode === 'book' && app.doc.copying ? (app.doc.set.leaves.at(-1)?.page ?? 0) - 1 : Infinity) ? -1 : app.indexOf(m);
+  const term = () => app.doc.src.deck ? 'slide' : 'PDF page', leafOf = m => {
+    if (app.mode !== 'book') return app.indexOf(m); const L = app.doc.set.leaves, i = app.leafWith(m); if (i) return i; if (app.doc.copying && m.pg > (L.at(-1)?.page ?? 0) - 1) return -1;
+    if (m.n >= 0) { const k = L.findIndex(l => l.page === m.pg); if (k >= 0 && L[k + m.n]?.page === m.pg) return k + m.n + 1; } return app.indexOf(m); // a page without words
+  };
   let placedFlags = new Map(); const flags = i => { const k = app.mode + i; if (!placedFlags.has(k)) placedFlags.set(k, findFlags(i)); return placedFlags.get(k); };
   function findFlags(i) { // where the small note signs sit on a page
     const out = [], words = wordsAt(i), x = i % 2 ? 62 : PW - 62; for (const m of marks()) {
@@ -76,7 +86,7 @@ export function tools(app) {
     const strip = ([a, b], draw) => { if (b < lo || a > hi) return; for (const r of rowsOf(words.filter(w => w.id >= a && w.id <= b))) { n++; draw(r); } };
     const wash = al => r => { g.fillStyle = dark ? `rgba(128,128,128,${al * 1.9})` : `rgba(30,30,32,${al * 1.5})`; g.beginPath(); const j = k => Math.sin(r.x * 0.37 + r.y * 0.11 + k * 2.1) * 2; g.moveTo(r.x - 7 + j(1), r.y + r.h * 0.04 + j(2)); g.lineTo(r.x + r.w + 7 + j(3), r.y + r.h * 0.04 + j(4)); g.lineTo(r.x + r.w + 6 + j(5), r.y + r.h * 0.92 + j(6)); g.lineTo(r.x - 6 + j(7), r.y + r.h * 0.92 + j(8)); g.fill(); };
     for (const m of marks()) {
-      if (m.k === 'note') continue; if (m.k === 'ink') { if (m.v !== app.mode) continue; let x = 0, y = 0; if (m.w >= 0) { const w = words.find(w => w.id === m.w); if (!w) continue; x = w.x; y = w.y; } else if (!onLeaf(m, i)) continue; n++; stroke(g, m.p, x, y, ink); continue; }
+      if (m.k === 'note') continue; if (m.k === 'ink') { if (m.v !== app.mode) continue; let x = 0, y = 0; if (m.w >= 0) { const id = wordOf(m), w = words.find(w => w.id === id); if (!w) continue; x = w.x; y = w.y; } else if (!onLeaf(m, i)) continue; n++; stroke(g, m.p, x, y, ink); continue; }
       const r = locate(m); if (r) strip(r, m.k === 'ul' ? r => { g.strokeStyle = ink; g.lineWidth = 3.2; g.lineCap = 'round'; g.beginPath(); const y = r.y + r.h * 0.86; g.moveTo(r.x - 2, y + 1); for (let x = 0; x <= r.w; x += 26) g.lineTo(r.x + x, y + Math.sin((r.x + x) * 0.021 + r.y) * 1.6); g.lineTo(r.x + r.w + 2, y); g.stroke(); } : wash(0.2));
     }
     if (hits) for (const h of app.mode === 'book' ? hits.list : hitsOn(i)) strip([h.a, h.b], hits.now?.a === h.a ? r => { wash(0.27)(r); g.strokeStyle = ink; g.lineWidth = 2.5; g.strokeRect(r.x - 8, r.y, r.w + 16, r.h * 0.95); } : wash(0.2));
@@ -175,7 +185,7 @@ export function tools(app) {
     if (k === 'page') { const d = g.dir, x = 0.5 - g.hold.leaf.want, v = e.type === 'pointerup' && e.timeStamp - g.t < 90 ? g.vx : 0; g.hold.end(d > 0 ? v < -1.3 || v < 1.3 && x < 0 : v > 1.3 || v > -1.3 && x > 0); }
     if (k === 'slide' && e.type === 'pointerup' && Math.abs(e.clientX - g.sx) > 34) app.go(e.clientX < g.sx ? 1 : -1);
     if (k === 'select' && sel) offer(e); if (k === 'light' && sel) { add(remark('hl', sel)); sel = null; redraw(); }
-    if (k === 'pen' && live) { const { i, p } = live; live = null; const w = app.mode === 'book' ? wordNear({ i, x: p[0], y: p[1] }) : null; add({ k: 'ink', v: app.mode, i, pg: app.pageAt(i), n: nth(i), w: w?.id, p: p.map((q, n) => Math.round((q - (w ? n % 2 ? w.y : w.x : 0)) * 10) / 10) }); }
+    if (k === 'pen' && live) { const { i, p } = live; live = null; const w = app.mode === 'book' ? wordNear({ i, x: p[0], y: p[1] }) : null; add({ k: 'ink', v: app.mode, i, pg: app.pageAt(i), n: nth(i), w: w?.id, ...(w && anchor(w.pg, w.id)), p: p.map((q, n) => Math.round((q - (w ? n % 2 ? w.y : w.x : 0)) * 10) / 10) }); }
     g = null;
   }
   const up = e => {
@@ -192,7 +202,7 @@ export function tools(app) {
   }
   function rub(p) {
     if (!p) return; const words = wordsAt(p.i), w = wordNear(p, true); for (const m of [...marks()].reverse()) {
-      if (m.k === 'ink') { if (m.v !== app.mode) continue; const a = m.w >= 0 ? words.find(w => w.id === m.w) : onLeaf(m, p.i) ? { x: 0, y: 0 } : null; if (a) for (let i = 0; i < m.p.length; i += 2) if (Math.hypot(a.x + m.p[i] - p.x, a.y + m.p[i + 1] - p.y) < 24) return take(m); }
+      if (m.k === 'ink') { if (m.v !== app.mode) continue; const id = m.w >= 0 && wordOf(m), a = m.w >= 0 ? words.find(w => w.id === id) : onLeaf(m, p.i) ? { x: 0, y: 0 } : null; if (a) for (let i = 0; i < m.p.length; i += 2) if (Math.hypot(a.x + m.p[i] - p.x, a.y + m.p[i + 1] - p.y) < 24) return take(m); }
       else if (w && m.k !== 'note') { const r = locate(m); if (r && w.id >= r[0] && w.id <= r[1]) return take(m); }
     }
   }
@@ -232,7 +242,7 @@ export function tools(app) {
   const inOrder = l => [...l].sort((a, b) => a.pg - b.pg || (a.o ?? 0) - (b.o ?? 0)), spotOf = m => { if (m.k === 'note') return Math.max(1, leafOf(m)); if (app.mode === 'original') return m.pg; const r = locate(m); return r ? whole().words.find(w => w.id === r[0])?.i ?? 0 : 0; };
   let writing = null; function openNotes(m) { writing = m; if (open === 'notes') notes(); else panel('notes'); }
   function noteHere(i) { // a note about a whole page, kept beside its first word
-    const at = app.placeAt(i), m = { k: 'note', pg: at.pg, w: at.w, note: '', o: 0 }; if (at.w !== undefined) { const { L, from } = around(at.pg, 'book'), c = L.at.findIndex(k => L.words[k].id >= at.w); if (c >= 0) m.o = c - from; } marks().push(m); undo.push({ m, on: true }); app.save(); openNotes(m);
+    const at = app.placeAt(i), m = { k: 'note', pg: at.pg, w: at.w, note: '', o: 0, ...(app.mode === 'book' && at.w === undefined && { n: nth(i) }) }; if (at.w !== undefined) { const { L, from } = around(at.pg, 'book'), c = L.at.findIndex(k => L.words[k].id >= at.w); if (c >= 0) m.o = c - from; } marks().push(m); undo.push({ m, on: true }); app.save(); openNotes(m);
   }
   function notes() {
     const d = app.doc, list = $('list'); if (!d || open !== 'notes') return; for (const m of marks().filter(m => m.k === 'note' && !noted(m) && m !== writing)) marks().splice(marks().indexOf(m), 1);
@@ -277,8 +287,8 @@ export function tools(app) {
   addEventListener('pointerdown', e => { if (!e.target.closest('#type')) $('type').removeAttribute('open'); });
 
   return {
-    dress, use, panel, undo: undoOne, get tool() { return tool; }, get sel() { return sel; }, get hits() { return hits; }, wordsAt, locate,
-    clear(all) { placedFlags.clear(); sel = null; live = null; clearTimeout(opening); if (all) { undo = []; writing = null; $('undo').disabled = true; app.look.close(); } $('mark').hidden = true; unpeek(); if (open) { const p = open; if (p === 'find') find(); else if (p === 'notes') notes(); else contents(); } }, placed() { placedFlags.clear(); if (open === 'contents') contents(); if (open === 'notes' && document.activeElement?.tagName !== 'TEXTAREA') notes(); },
+    dress, use, panel, undo: undoOne, get tool() { return tool; }, get sel() { return sel; }, get hits() { return hits; }, wordsAt, locate, wordOf,
+    clear(all) { placedFlags.clear(); sel = null; live = null; clearTimeout(opening); if (all) { undo = []; writing = null; $('undo').disabled = true; app.look.close(); } $('mark').hidden = true; unpeek(); if (open) { const p = open; if (p === 'find') find(); else if (p === 'notes') notes(); else contents(); } }, placed(all) { placedFlags.clear(); if (all && marks().length) redraw(); if (open === 'contents') contents(); if (open === 'notes' && document.activeElement?.tagName !== 'TEXTAREA') notes(); },
     escape() { if (sel) return finish(), true; if (tool) return use(tool), true; if (open) return panel(open), true; if (hits) return hits = null, redraw(), true; return false; },
     tick() { if (dirty.size) { for (const f of dirty) dress(f); dirty.clear(); } },
   };

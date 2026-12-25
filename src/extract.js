@@ -3,15 +3,18 @@
 import { OPS, Util } from 'pdfjs-dist';
 import { Deck, isDeck } from './slides.js';
 import { fractions, halves } from './math.js';
+import { median, area, near, join } from './boxes.js';
 
-const median = a => a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 0;
-const area = r => Math.max(0, r.x1 - r.x0) * Math.max(0, r.y1 - r.y0);
-const near = (a, b, d) => a.x0 - d < b.x1 && b.x0 - d < a.x1 && a.y0 - d < b.y1 && b.y0 - d < a.y1;
-const join = (a, b) => ({ x0: Math.min(a.x0, b.x0), y0: Math.min(a.y0, b.y0), x1: Math.max(a.x1, b.x1), y1: Math.max(a.y1, b.y1) });
 const TERMINAL = /[.!?:;”"’)\]]\s*$/;
 const BULLET = /^([\u25A0-\u25B1\u25B4-\u25BC\u25BE-\u25FF\u2605\u2606\u2610-\u2612\u2713-\u2718\u2726-\u2767\u2794-\u27BE\u2B1B\u2B1C\u2B24\u0E4F\uF020-\uF0FF•◦▪●○■◼◻◾▸–—*·‣❖➢✓-]|\(?\d{1,2}[.)]|\(?[a-z][.)]|\(?[A-Z]\))\s+/;
 
-const IMAGES = new Set([OPS.paintImageXObject, OPS.paintInlineImageXObject, OPS.paintImageMaskXObject]);
+// How many pictures a drawing step prints: a row of them is packed into one step when a page is drawn.
+const IMAGES = new Map([[OPS.paintImageXObject, () => 1], [OPS.paintInlineImageXObject, () => 1], [OPS.paintImageMaskXObject, () => 1], [OPS.paintImageXObjectRepeat, a => a[3].length / 2], [OPS.paintImageMaskXObjectRepeat, a => a[5].length / 2], [OPS.paintImageMaskXObjectGroup, a => a[0].length], [OPS.paintInlineImageXObjectGroup, a => a[1].length]]);
+// What a font's name says about it. Only whole parts count: Corsiva by Monotype is no typewriter, and Digital is not italic.
+function fontStyle(name, o) {
+  const thick = /(?<=[a-z\d,_-])(Black|Heavy|Demi)(?![a-z])/.test(name);
+  return { i: !!o.italic || /italic|obliq|cmti|sfti/i.test(name) || /Ital(?![a-z])/.test(name), b: !!o.bold || thick || /bold|semib|demib|cmbx|sfbx/i.test(name), m: /mono(?!t[yo])|courier|consol|menlo|cmtt|sftt/i.test(name), d: /dingbat|wingding|webding/i.test(name), x: /CMMI|CMSY|CMEX|MSBM|MSAM|math/i.test(name), e: /CMEX|MathExt/i.test(name) };
+}
 
 export class Source {
   constructor(pdf, info, task) {
@@ -38,7 +41,7 @@ export class Source {
         const canvas = document.createElement('canvas');
         canvas.width = Math.max(1, Math.floor(vp.width + 0.01)); canvas.height = Math.max(1, Math.floor(vp.height + 0.01)); // never wider than the page, or its edge shows as a white line
         const gone = new Set(hide), at = []; let seen = 0, shown = 0;
-        const operationsFilter = !gone.size ? null : (i, list) => { while (at.length <= i) { const f = list.fnArray[at.length]; at.push(f === OPS.showText ? seen++ : IMAGES.has(f) ? 'i' + shown++ : -1); } return !gone.has(at[i]); };
+        const operationsFilter = !gone.size ? null : (i, list) => { while (at.length <= i) { const k = at.length, f = list.fnArray[k]; at.push(f === OPS.showText ? [seen++] : Array.from({ length: IMAGES.get(f)?.(list.argsArray[k]) || 0 }, () => 'i' + shown++)); } return !at[i].length || !at[i].every(v => gone.has(v)); };
         await page.render({ canvas, viewport: vp, operationsFilter }).promise;
         return mend(canvas);
       })();
@@ -72,7 +75,7 @@ export class Source {
     for (const f of Object.keys(tc.styles)) {
       let name = tc.styles[f].fontFamily || '', o = {};
       try { if (page.commonObjs.has(f)) { o = page.commonObjs.get(f) || {}; name += ' ' + (o.name || ''); } } catch { /* unnamed font */ }
-      styles[f] = { i: !!o.italic || /ital|obliq|cmti|sfti/i.test(name), b: !!o.bold || /bold|black|heavy|semib|demi|cmbx|sfbx/i.test(name), m: /mono|courier|consol|menlo|cmtt|sftt/i.test(name), d: /dingbat|wingding|webding/i.test(name), x: /CMMI|CMSY|CMEX|MSBM|MSAM|math/i.test(name), e: /CMEX|MathExt/i.test(name) };
+      styles[f] = fontStyle(name, o);
     }
     const items = [];
     let junk = 0, chars = 0;
@@ -136,17 +139,20 @@ export class Source {
     // Merge neighbours into whole figures.
     const inside = (r, t) => { const x = (t.x0 + t.x1) / 2, y = (t.y0 + t.y1) / 2; return x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1; };
     const thin = this.deck ? [] : boxes.filter(b => !b.img && b.y1 - b.y0 < 1.8 && b.x1 - b.x0 > 3 && b.x1 - b.x0 < PW * 0.7), bars = new Set(thin.filter(b => halves(b, items)));
-    const cells = boxes.filter(b => !b.img), words = items.filter(t => t.str.length > 24), marks = boxes.filter(b => !b.img || edgy(b, PW, PH)).map(b => spot(b)),
+    const cells = boxes.filter(b => !b.img), words = items.filter(t => t.str.length > 24),
       // Not drawings: what every page has, the line under a link, and a panel of colour behind a text.
       plain = b => bars.has(b) || this.fixed?.has(spot(b)) || !b.img && (b.y1 - b.y0 < 2.5 && items.some(t => b.x0 > t.x0 - 3 && b.x1 < t.x1 + 3 && b.y0 > t.base - 1 && b.y0 < t.base + t.size * 0.35) || !this.deck && this.lastBackdrop === 'img' && b.y1 - b.y0 < PH * 0.5 && items.some(t => inside(b, t)) || !this.deck && area(b) > PW * PH * 0.06 && words.filter(t => t.x0 > b.x0 - 2 && t.x1 < b.x1 + 2 && t.y0 > b.y0 - 2 && t.y1 < b.y1 + 2).length > 2);
-    const gather = boxes => { const cl = [];
+    const gather = (boxes, d = 7) => { const cl = [];
     for (let b of boxes) {
       if (!b.img && (b.x1 - b.x0 < 0.5 && b.y1 - b.y0 < 0.5)) continue;
-      for (let k = cl.length - 1; k >= 0; k--) if (near(cl[k], b, 7)) { const c = cl.splice(k, 1)[0]; b = { ...join(b, c), n: b.n + c.n, img: b.img || c.img, m: [...(b.m || [b]), ...(c.m || [c])] }; k = cl.length; }
+      for (let k = cl.length - 1; k >= 0; k--) if (near(cl[k], b, d)) { const c = cl.splice(k, 1)[0]; b = { ...join(b, c), n: b.n + c.n, img: b.img || c.img, m: [...(b.m || [b]), ...(c.m || [c])] }; k = cl.length; }
       cl.push(b);
     } return cl; }, cl = gather(boxes.filter(b => !plain(b)));
-    const grids = cl.filter(c => !c.img && c.n > 3 && c.x1 - c.x0 > 120 && c.y1 - c.y0 > 40).map(c => grid(c, cells.filter(b => inside(c, b) || near(c, b, 0.5)), items)).filter(g => g && (!g.odd || !this.deck));
-    if (!this.deck) for (const g of grids) g.ruled = ruled(g, cells);
+    const find = (cl, own) => { const l = cl.filter(c => !c.img && c.n > 3 && c.x1 - c.x0 > 120 && c.y1 - c.y0 > 40).map(c => grid(c, own ? c.m : cells.filter(b => inside(c, b) || near(c, b, 0.5)), items)).filter(g => g && (!g.odd || !this.deck)); if (!this.deck) for (const g of l) g.ruled = ruled(g, cells); return l; };
+    // Decoration close to a table hides it. The cells of a table touch each other, so it is looked for among what does.
+    const grids = find(cl).flatMap(g => { if (!g.odd || g.ruled || g.x1 - g.x0 < PW * 0.95) return [g]; const l = find(gather(cells.filter(b => inside(g, b) && b.x1 - b.x0 < PW * 0.9 && b.y1 - b.y0 < PH * 0.8), 0.6), true).filter(g => g.ruled && g.C > 3 && g.R > 4 && items.filter(t => inside(g, t)).length > g.C * g.R * 0.3); return l.length ? l.map(g => ({ ...g, close: true })) : [g]; });
+    // A table with words in it is never part of the template, even if every page has the same one.
+    const own = grids.filter(g => g.y1 - g.y0 > PH * 0.12 && (!g.odd || g.ruled && items.filter(t => inside(g, t)).length > 3)), marks = boxes.filter(b => (!b.img || edgy(b, PW, PH)) && !own.some(g => b.x0 > g.x0 - 3 && b.x1 < g.x1 + 3 && b.y0 > g.y0 - 3 && b.y1 < g.y1 + 3)).map(spot);
     const figs = cl.filter(c => {
       const w = c.x1 - c.x0, h = c.y1 - c.y0;
       if (c.img) return w > 26 && h > 26;
@@ -173,30 +179,35 @@ export class Source {
 
   // Learns the body size and running headers from the opening pages.
   async survey(count = 8) {
-    this.first = [];
+    this.first = []; let why; const get = n => this.raw(n).catch(e => { why = e; return null; }); // a broken page is passed over
     const hist = new Map(), seen = new Map();
     for (let n = 1; n <= Math.min(count, this.numPages); n++) {
-      const r = await this.raw(n); this.first[n] = r;
+      const r = await get(n); if (!r) continue; this.first[n] = r;
       for (const it of r.items) {
         const k = Math.round(it.size * 2) / 2; hist.set(k, (hist.get(k) || 0) + it.str.length);
         if (it.y1 < r.h * 0.1 || it.y0 > r.h * 0.9) { const s = furn(it); seen.set(s, (seen.get(s) || 0) + 1); }
       }
     }
+    if (!this.first.some(Boolean)) throw why;
     // Lines, boxes and small signs in the same place on most pages belong to the template.
-    const far = this.numPages > count + 8 ? [0.35, 0.55, 0.75, 0.95].map(f => Math.round(f * this.numPages)) : [], sample = this.first.filter(Boolean), late = []; for (const n of far) late.push(await this.raw(n));
+    const far = this.numPages > count + 8 ? [0.35, 0.55, 0.75, 0.95].map(f => Math.round(f * this.numPages)) : [], sample = this.first.filter(Boolean), late = []; for (const n of far) { const r = await get(n); if (r) late.push(r); }
     const times = l => { const m = new Map(); for (const r of l) for (const k of new Set(r.marks)) m.set(k, (m.get(k) || 0) + 1); return m; }, all = times([...sample, ...late]), end = times(late);
     this.fixed = new Set([...all].filter(([k, c]) => c > 2 && c >= (sample.length + late.length) * 0.6 && (!late.length || end.get(k) > 1)).map(([k]) => k));
     this.bodySize = [...hist].sort((a, b) => b[1] - a[1])[0]?.[0] || 11;
     for (const [s, c] of seen) if (c >= 3) this.furniture.set(s, c);
-    if (isDeck(this.first.filter(Boolean))) { this.deck = new Deck(this); this.template = this.first.filter(p => p?.backdrop === 'img').length > 2; }
+    if (isDeck(this.first.filter(Boolean))) { this.deck = new Deck(this); this.template = this.first.filter(p => p?.backdrop === 'img' && (p.items.length || p.pics.length)).length > 2; }
     for (const r of sample) { Object.assign(r, r.redo()); delete r.redo; }
     if (this.deck) await this.deck.learn(this.first);
   }
 
   async blocks(n) {
-    const read = async n => (this.first ??= [])[n] ??= await this.raw(n), r = await read(n), next = this.deck && n < this.numPages ? await read(n + 1) : null;
+    const read = async n => (this.first ??= [])[n] ??= await this.raw(n), r = await read(n), next = this.deck && n < this.numPages ? await read(n + 1).catch(() => null) : null;
     delete this.first[n];
-    if (this.deck && !r.unreadable) { r.photo = r.backdrop === 'img' && !this.template; return this.deck.blocks(r, next); }
+    if (this.deck && !r.unreadable) {
+      r.photo = r.backdrop === 'img' && !this.template; const l = this.deck.blocks(r, next);
+      // Where a slide has nothing else to print, the picture behind it is the slide.
+      if (l.length || r.photo || r.backdrop !== 'img' || n === 1 && this.deck.lead || this.deck.buildsUp(r, next)) return l; r.photo = true; return this.deck.blocks(r, next);
+    }
     const whole = [{ type: 'fig', page: n, rect: { x0: 0, y0: 0, x1: r.w, y1: r.h }, aspect: r.w / r.h, whole: true }];
     const edge = it => it.y1 < r.h * 0.1 || it.y0 > r.h * 0.9, stock = it => edge(it) && this.furniture.has(furn(it)), folio = it => edge(it) && /^[-–—\s]*(page\s*)?(\d{1,4}|[ivxl]{1,6})(\s*(of|\/)\s*\d+)?[-–—\s]*$/i.test(it.str);
     // A page number stands by itself; a number or a letter close to other words is part of a line.
@@ -208,7 +219,7 @@ export class Source {
     if (r.unreadable || !items.length && !r.figs.length) return r.chars || r.backdrop === 'img' ? whole : items.length ? whole : [];
     // Ruled tables: set as tables, or kept as pictures where cells are joined.
     const tables = r.grids.filter(g => g.ruled).map(g => ({ ...g, fig: true })), within = (g, t) => (t.x0 + t.x1) / 2 > g.x0 && (t.x0 + t.x1) / 2 < g.x1 && (t.y0 + t.y1) / 2 > g.y0 && (t.y0 + t.y1) / 2 < g.y1;
-    r.figs = [...r.figs.filter(f => !tables.some(g => within(g, f))), ...tables.filter(g => !r.figs.some(f => area(f) > area(g) * 1.1 && within(f, g)))];
+    r.figs = [...r.figs.filter(f => !tables.some(g => within(g, f))), ...tables.filter(g => g.close || !r.figs.some(f => area(f) > area(g) * 1.1 && within(f, g)))];
     const inFig = it => r.figs.some(f => (it.x0 + it.x1) / 2 > f.x0 && (it.x0 + it.x1) / 2 < f.x1 && (it.y0 + it.y1) / 2 > f.y0 && (it.y0 + it.y1) / 2 < f.y1);
     items = items.filter(it => !inFig(it));
     const body = this.bodySize;
@@ -257,10 +268,10 @@ function mend(c) {
 function grid(c, boxes, items) {
   const edges = v => { const out = []; for (const x of v.sort((a, b) => a - b)) if (!out.length || x - out.at(-1) > 5) out.push(x); return out; };
   const xs = edges(boxes.filter(b => b.y1 - b.y0 > 9).flatMap(b => [b.x0, b.x1])), ys = edges(boxes.filter(b => b.x1 - b.x0 > 20).flatMap(b => [b.y0, b.y1])), C = xs.length - 1, R = ys.length - 1;
-  const odd = C > 1 && R > 3 && C < 13 && R < 61 ? { x0: xs[0], x1: xs[C], y0: ys[0], y1: ys[R], odd: true } : null;
+  const odd = C > 1 && R > 3 && C < 13 && R < 61 ? { x0: xs[0], x1: xs[C], y0: ys[0], y1: ys[R], odd: true, C, R } : null;
   if (C < 2 || R < 2 || C > 12 || R > 60) return null; const rows = Array.from({ length: R }, () => Array.from({ length: C }, () => []));
   for (const t of items) { const y = (t.y0 + t.y1) / 2, x = t.x0 + 2, r = ys.findLastIndex(v => v <= y), q = xs.findLastIndex(v => v <= x); if (r >= 0 && r < R && q >= 0 && q < C) { if (t.x1 > xs[q + 1] + 6) return odd; rows[r][q].push(t); } }
-  const used = rows.filter(r => r.some(q => q.length)), full = used.flat().filter(q => q.length).length; return used.length > 1 && full >= used.length * C * 0.6 && used.length >= R * 0.6 ? { x0: xs[0], x1: xs[C], y0: ys[0], y1: ys[R], rows: used } : odd;
+  const used = rows.filter(r => r.some(q => q.length)), full = used.flat().filter(q => q.length).length; return used.length > 1 && full >= used.length * C * 0.6 && used.length >= R * 0.6 ? { x0: xs[0], x1: xs[C], y0: ys[0], y1: ys[R], rows: used, C, R } : odd;
 }
 const spot = b => [b.x0, b.y0, b.x1, b.y1].map(v => Math.round(v / 2)).join() + (b.img ? 'i' : ''), edgy = (b, W, H) => (b.x1 < W * 0.2 || b.x0 > W * 0.8 || b.y1 < H * 0.12 || b.y0 > H * 0.88) && area(b) < W * H * 0.05;
 // In a real table the lines run all the way across, and close it at both sides.
@@ -279,6 +290,9 @@ const fig = (page, r) => ({ type: 'fig', page, rect: r, aspect: (r.x1 - r.x0) / 
 function aside(items, body, W) {
   const main = items.filter(t => Math.abs(t.size - body) < body * 0.08 && t.str.length > 12), at = (l, q) => [...l].sort((a, b) => a - b)[Math.floor(l.length * q)]; if (main.length < 8) return [];
   const x0 = at(main.map(t => t.x0), 0.1), x1 = at(main.map(t => t.x1), 0.9), out = items.filter(t => t.size < body * 0.87 && (t.x1 < x0 - 2 || t.x0 > x1 + 2));
+  // Small words close beside the text on their line are part of it, however far it runs.
+  const line = items.filter(t => !out.includes(t)), beside = (t, o) => o.y0 < t.y1 && t.y0 < o.y1 && Math.max(t.x0 - o.x1, o.x0 - t.x1) < Math.max(o.size, t.size) * 0.6;
+  for (let k = 0; k < line.length; k++) for (const t of out.filter(t => beside(t, line[k]))) { out.splice(out.indexOf(t), 1); line.push(t); }
   return x1 - x0 > W * 0.4 && out.some(t => t.str.length > 3) ? out : [];
 }
 
@@ -364,7 +378,8 @@ function paragraphs(items, body, page) {
     l.text = l.runs.map(r => r.t).join('');
     l.bold = l.runs.every(r => r.b); l.mono = l.items.every(t => t.st.m);
   }
-  const X0 = Math.min(...lines.map(l => l.x0)), X1 = Math.max(...lines.map(l => l.x1)), W = X1 - X0;
+  // The right edge of the column is where its own words end: small ones may stick out of a line.
+  const X0 = Math.min(...lines.map(l => l.x0)), X1 = Math.max(...lines.map(l => Math.max(...l.items.filter(t => t.size > l.size * 0.87).map(t => t.x1)))), W = X1 - X0;
   const lead = median(lines.slice(1).map((l, i) => (l.base - lines[i].base) / l.size).filter(v => v > 0.8 && v < 2.2)) || 1.25;
   const leftEdge = median(lines.map(l => Math.round(l.x0)));
   const wide = lines.length >= 3;
