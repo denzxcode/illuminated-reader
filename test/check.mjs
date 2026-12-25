@@ -300,6 +300,11 @@ const tests = {
     ok(code(one).map(b => +b.gap).join('') === '000001', 'the empty line is kept'); ok(one.filter(b => b.t === 'p').length === 2, 'the text around it is text');
     ok(code(two).map(b => b.s).join('|') === 'left = 1|if left:|go(left)|right = 2|if right:|go(right)', 'two columns: ' + JSON.stringify(two)); ok(code(two)[2].i - code(two)[1].i === 4, 'indented by four');
   },
+  async 'joined letters, small capitals and old figures under private codes are printed'(p, ok) {
+    await ready(p); await p.setInputFiles('#file', 'test/joined.pdf'); await p.waitForFunction(isDoc, 1); await p.waitForFunction(settled, null, { timeout: 25000 });
+    const l = await p.evaluate(async () => (await __reader.s.doc.src.blocks(1)).map(b => b.text).join(' ')); ok(l.includes('The letters were written after the Quarrel in MIT, 1986.'), 'read as: ' + l);
+    ok((await find(p, 'written after')).startsWith('1 '), 'found by its letters');
+  },
   async 'a page at rest is drawn as sharp as the screen allows, and a turning one is not'(p, ok) {
     await ready(p); await p.setViewportSize({ width: 390, height: 844 }); await ready(p);
     const l = await p.evaluate(async () => { const s = __reader.stage, r = s.renderer, wait = ms => new Promise(q => setTimeout(q, ms)), out = {}; Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true }); s.maxDpr = s.dpr = 1.75; s.pace = () => {}; s.render = s.detail; s.resize();

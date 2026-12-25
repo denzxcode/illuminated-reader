@@ -16,6 +16,13 @@ function fontStyle(name, o) {
   return { i: !!o.italic || /italic|obliq|cmti|sfti/i.test(name) || /Ital(?![a-z])/.test(name), b: !!o.bold || thick || /bold|semib|demib|cmbx|sfbx/i.test(name), m: /mono(?!t[yo])|courier|consol|menlo|cmtt|sftt/i.test(name), d: /dingbat|wingding|webding/i.test(name), x: /CMMI|CMSY|CMEX|MSBM|MSAM|math/i.test(name), e: /CMEX|MathExt/i.test(name) };
 }
 
+// Some fonts keep small capitals, old figures and joined letters under private codes, which print as nothing elsewhere.
+// Adobe's codes are the same in every font. Libertine and Biolinum, common in TeX books, have their own.
+const OWN = new Map(), own = (at, l) => l.forEach((t, i) => OWN.set(at + i, t)), AZ = [...'ABCDEFGHIJKLMNOPQRSTUVWXYZ'], NUM = [...'0123456789'];
+own(0xe030, ['fb', 'ff', 'ffh', 'ffj', 'ffk', 'fft', 'fh', 'fj', 'fk', 'ft', 'ck', 'ch', 'tt', 'ct']); OWN.delete(0xe031); own(0xe048, ['Qu', 'Th', 'tz']); own(0xe051, AZ); OWN.set(0xe06d, '-').set(0xe0bd, '&').set(0xe042, 'tz').set(0xe00f, '0');
+own(0xe070, [...'ÀÁÂÃÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖŒØÙÚÛÜÝÞŸ']); own(0xe097, [...'ĐĂĄĆČĎĘĚĞĹŁŃŇŊŐŔŘŚŞŠŢŦŮŰŹŻŽĽŤŢȘ']); for (const at of [0xe010, 0xe020, 0xe108, 0xe118]) own(at, NUM); for (const at of [0xe0c0, 0xe148]) own(at, AZ.map(c => c.toLowerCase()));
+const plain = (t, own) => /[\ue000-\uf7ff]/.test(t) ? t.replace(/[\uf721-\uf77a\uf7a1-\uf7fe]/g, c => String.fromCharCode(c.charCodeAt() - 0xf700).toUpperCase()).replace(/[\ue000-\ue1ff]/g, c => own && OWN.get(c.charCodeAt()) || c) : t;
+
 export class Source {
   constructor(pdf, info, task) {
     this.pdf = pdf; this.info = info; this.task = task;
@@ -76,22 +83,23 @@ export class Source {
     for (const f of Object.keys(tc.styles)) {
       let name = tc.styles[f].fontFamily || '', o = {};
       try { if (page.commonObjs.has(f)) { o = page.commonObjs.get(f) || {}; name += ' ' + (o.name || ''); } } catch { /* unnamed font */ }
-      styles[f] = fontStyle(name, o); if (this.even(f)) { styles[f].m = true; styles[f].w = this.pitch.get(f).max / 1000; }
+      styles[f] = fontStyle(name, o); styles[f].l = /libertin|biolinum/i.test(name); if (this.even(f)) { styles[f].m = true; styles[f].w = this.pitch.get(f).max / 1000; }
     }
     const items = [];
     let junk = 0, chars = 0;
     for (const [k, it] of tc.items.entries()) {
       if (!it.str || !it.str.trim()) continue;
+      const own = styles[it.fontName]?.l, said = plain(it.str, own);
       const m = Util.transform(vp.transform, it.transform);
       const size = Math.hypot(m[2], m[3]);
       if (size < 2 || Math.abs(m[1]) > 0.15 * Math.hypot(m[0], m[1])) continue; // rotated side-notes
       chars += it.str.length;
-      junk += (it.str.match(/[\u0000-\u0008\uE000-\uF8FF\uFFFD\u0590-\u08FF]/g) || []).length;
+      junk += (said.match(/[\u0000-\u0008\uE000-\uF8FF\uFFFD\u0590-\u08FF]/g) || []).length;
       // Trim padding spaces so the box covers the ink only.
       const sign = styles[it.fontName]?.d && /^[\p{L}\p{N}]$/u.test(it.str.trim()) ? '▪' : ''; // a font of signs, where a letter stands for an arrow or a tick
       const lead = it.str.length - it.str.trimStart().length, cw = it.width / it.str.length;
       const x0 = m[4] + lead * cw * 0.6;
-      items.push({ str: sign || drawn?.[k].words || it.str.trim(), x0, x1: Math.max(x0 + 1, m[4] + it.width - (it.str.length - it.str.trimEnd().length) * cw * 0.6), base: m[5], y0: m[5] - size * 0.78, y1: m[5] + size * 0.22, size, st: styles[it.fontName] || {}, fn: it.fontName, ...drawn?.[k] });
+      items.push({ str: sign || drawn?.[k].words && plain(drawn[k].words, own) || said.trim(), x0, x1: Math.max(x0 + 1, m[4] + it.width - (it.str.length - it.str.trimEnd().length) * cw * 0.6), base: m[5], y0: m[5] - size * 0.78, y1: m[5] + size * 0.22, size, st: styles[it.fontName] || {}, fn: it.fontName, ...drawn?.[k] });
       if (items.at(-1).st.e || it.str.trim() === '√' && items.at(-1).st.x) { // tall brackets and roots hang down from their line, and the wider they are the taller
         const t = items.at(-1), w = (t.x1 - t.x0) / size, k = /[()]/.test(t.str) ? [0.53, 0.66, 0.76] : /[[\]{}]/.test(t.str) ? [0.45, 0.5, 0.56] : null, h = k ? 1.2 + 0.6 * k.filter(v => w > v).length : t.st.e ? 1.6 : 1; t.y0 = t.base; t.y1 = t.base + size * h; t.base += size * (h / 2 + 0.25);
       }
@@ -308,7 +316,7 @@ function columns(items) {
     const t = code[i], a = last && (made.get(last) || last), ch = t.size * (t.st.w || 0.6);
     if (a && Math.abs(a.base - t.base) < 1 && Math.abs(a.size - t.size) < 0.2 && t.x0 > a.x1 - 1) {
       const n = (t.x0 - a.x1) / ch, k = Math.round(n), clear = !items.some(o => o !== last && o !== t && !o.st?.m && o.x0 < t.x0 && o.x1 > a.x1 && o.y0 < t.base - 1 && o.y1 > t.base - 1);
-      if (clear && Math.abs(n - k) < 0.12 && (k < 3 || !prose.length || prose.some(p => p.x0 < a.x1 && p.x1 > t.x0))) { made.set(last, { ...a, str: a.str + ' '.repeat(k) + t.str, x1: t.x1, y0: Math.min(a.y0, t.y0), y1: Math.max(a.y1, t.y1) }); gone.add(t); continue; }
+      if (clear && Math.abs(n - k) < 0.12 && (!!a.st.b === !!t.st.b && !!a.st.i === !!t.st.i || !items.some(o => o.st && !o.st.m && Math.abs(o.base - t.base) < 1)) && (k < 3 || !prose.length || prose.some(p => p.x0 < a.x1 && p.x1 > t.x0))) { made.set(last, { ...a, str: a.str + ' '.repeat(k) + t.str, x1: t.x1, y0: Math.min(a.y0, t.y0), y1: Math.max(a.y1, t.y1) }); gone.add(t); continue; }
     }
     last = t;
   }
