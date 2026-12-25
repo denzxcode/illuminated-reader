@@ -117,7 +117,8 @@ export class Setter {
       // Spaces typed in a row stay, behind the word they follow, so that columns line up.
       const ws = this.recast(this.number(words([{ t: b.text }], 10), page), f), gaps = [...b.text.trim().matchAll(/\s+/g)].map(m => m[0].length - 1); let n = -1;
       ws.forEach((w, i) => { if (!w.tight) n++; if (gaps[n] > 0 && i < ws.length - 1 && !ws[i + 1].tight) { const p = w.p[0]; p.t += ' '.repeat(gaps[n]); w.w = p.w = measure(f, p.t); } });
-      for (const l of breakLines(splitLong(ws, W - x), W - x, measure(f, ' '), 0)) { this.room(s * 1.35, page); this.put({ k: 'line', l: { ...l, x: l.x + x, last: true }, sp: measure(f, ' '), px: s, lh: s * 1.35, align: 'left' }, s * 1.35); }
+      const sp = measure(f, ' '), hang = sp * 4; // the rest of a line that is too long stands further in, so it does not pass for a line of its own
+      for (const l of breakLines(splitLong(ws, W - x - hang), W - x - hang, sp, -hang)) { this.room(s * 1.35, page); this.put({ k: 'line', l: { ...l, x: l.x + x + hang, last: true }, sp, px: s, lh: s * 1.35, align: 'left' }, s * 1.35); }
       this.lastType = 'code'; return;
     }
     this.since += b.text.length;

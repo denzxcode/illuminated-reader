@@ -22,6 +22,7 @@ export class Stage {
     this.baker = makeBaker(r); this.time = 0; this.focus = 0; this.focusTarget = 0; this.desks = {}; this.gobos = {};
     this.mouse = { x: 0, y: 0, sx: 0, sy: 0 };
     this.view = { az: -0.16, pol: 0.86, zoom: 1, x: 0, z: 0 }; this.cur = { ...this.view, dist: 12, y: 0 }; this.readX = 0;
+    this.calmFor = 0; for (const e of ['pointerdown', 'pointermove', 'wheel']) addEventListener(e, () => { this.touched = this.time; }, { passive: true, capture: true });
     addEventListener('resize', () => this.resize()); this.resize();
   }
   async init(theme) {
@@ -66,7 +67,8 @@ export class Stage {
     const reading = this.focusTarget; const cx = lerp(W * 0.42, 0, openness);
     const goal = reading ? { az: 0, pol: 0.012, dist: read / v.zoom, x: this.readX + v.x, y: 0.42, z: v.z + 0.5 * (hud - top) * 2 * T * read / v.zoom } : { az: v.az + m.sx * 0.07 * par, pol: v.pol + m.sy * 0.045 * par, dist: over / v.zoom, x: cx, y: 0.15, z: nar ? 0.35 : 0.05 };
     goal.x += ins / 2 / innerHeight * 2 * T * goal.dist * Math.cos(goal.az); goal.z -= ins / 2 / innerHeight * 2 * T * goal.dist * Math.sin(goal.az);
-    for (const p in goal) c[p] = lerp(c[p], goal[p], k);
+    this.off = 0; for (const p in goal) { this.off = Math.max(this.off, Math.abs(goal[p] - c[p])); c[p] = lerp(c[p], goal[p], k); }
+    this.calmFor = reading && this.off < (this.calmFor ? 0.06 : 0.03) ? this.calmFor + dt : 0;
     const s = Math.sin(c.pol); this.camera.position.set(c.x + Math.sin(c.az) * s * c.dist, c.y + Math.cos(c.pol) * c.dist, c.z + Math.cos(c.az) * s * c.dist); this.camera.lookAt(c.x, c.y, c.z);
     this.scene.fog.near = c.dist + 2; this.scene.fog.far = c.dist + 14; // haze starts behind the book however far back the camera is
     this.visible = { w: 2 * T * c.dist * this.aspect, h: 2 * T * c.dist };
@@ -74,10 +76,18 @@ export class Stage {
     const w = calm.matches ? 0 : 1; this.key.position.set(q.pos[0] + w * Math.sin(t * 0.31) * 0.05, q.pos[1] + w * Math.sin(t * 0.23 + 2) * 0.04, q.pos[2] + w * Math.sin(t * 0.47 + 1) * 0.035);
     this.key.intensity = q.sunK * lerp(1, this.theme === 'dark' ? 1.05 : 0.86, f); this.hemi.intensity = q.sky1 * lerp(1, this.theme === 'dark' ? 1.5 : 1.3, f);
   }
+  // While a page lies still to be read it is drawn with every pixel the screen has, up to 3 for each point.
+  // Turns and camera moves keep to the lighter drawing, and so does a machine that is too slow for it.
+  get sharp() { return Math.max(this.dpr, Math.min(devicePixelRatio || 1, 3, Math.sqrt(6e6 / (innerWidth * innerHeight)))); }
+  detail(moving) {
+    if (moving) this.calmFor = 0; const fine = this.calmFor > 0.2 && !this.plain, want = fine ? this.sharp : this.dpr;
+    if (Math.abs(this.renderer.getPixelRatio() - want) > 0.01) { this.renderer.setPixelRatio(want); this.acc = this.cnt = 0; this.drawn = false; } this.fine = want > this.dpr + 0.01;
+  }
   // Drops resolution a step if frames run long, so modest laptops stay smooth.
   pace(ms) {
     this.acc = (this.acc || 0) + ms; this.cnt = (this.cnt || 0) + 1; if (this.cnt < 90) return; const avg = this.acc / this.cnt; this.acc = this.cnt = 0; this.frameMs = avg;
-    if (avg < 23) return; const floor = Math.min(1, this.maxDpr);
+    if (avg < 23 || this.capped) return; if (this.fine) { this.plain = true; return; } const floor = Math.min(1, this.maxDpr); this.slow ??= avg;
+    if (this.dpr <= floor && avg > this.slow * 0.93) { this.capped = this.thrift = true; this.plain = false; this.dpr = this.maxDpr; this.resize(); return; } // fewer pixels changed nothing: the screen itself is held back, as when a phone saves its battery
     if (this.dpr > floor) { this.dpr = Math.max(floor, this.dpr * 0.85); this.resize(); } else this.thrift = true; // text stays sharp; shadows refresh less often instead
   }
   orbit(dx, dy) { const v = this.view; if (this.focusTarget) { if (v.zoom > 1.02) { const k = this.visible.h / innerHeight; v.x = clamp(v.x - dx * k, -W, W); v.z = clamp(v.z - dy * k, -H / 2, H / 2); } } else { v.az = clamp(v.az - dx * 0.005, -1.1, 1.1); v.pol = clamp(v.pol - dy * 0.004, 0.12, 1.22); } }
@@ -89,7 +99,7 @@ export class Stage {
   sunInto(u) { const k = this.key; u.uSun.value.copy(k.position).normalize().transformDirection(this.camera.matrixWorldInverse); u.uSunCol.value.copy(k.color).multiplyScalar(k.intensity / (k.decay ? k.position.lengthSq() : 1) / Math.PI * 0.95); }
   // The reading glass draws the scene again, magnified, into a small round window.
   lens() {
-    const g = this.glass; if (!g?.on) return; const r = this.renderer, px = Math.round(g.r * 2 * this.dpr);
+    const g = this.glass; if (!g?.on) return; const r = this.renderer, px = Math.round(g.r * 2 * r.getPixelRatio());
     if (!g.rt) {
       g.rt = new THREE.WebGLRenderTarget(px, px, { type: THREE.HalfFloatType, samples: 4 }); g.cam = new THREE.PerspectiveCamera(); g.scene = new THREE.Scene();
       g.mat = new THREE.ShaderMaterial({ transparent: true, depthTest: false, depthWrite: false, uniforms: { t: { value: g.rt.texture }, at: { value: new THREE.Vector4() }, dark: { value: 0 } },
@@ -106,5 +116,9 @@ export class Stage {
     r.shadowMap.autoUpdate = false; r.setRenderTarget(g.rt); r.render(this.scene, g.cam); r.setRenderTarget(null);
     g.mat.uniforms.at.value.set(g.x / innerWidth * 2 - 1, 1 - g.y / innerHeight * 2, g.r * 2 / innerWidth, g.r * 2 / innerHeight); g.mat.uniforms.dark.value = +(this.theme === 'dark'); r.autoClear = false; r.render(g.scene, g.cam); r.autoClear = true;
   }
-  render(moving) { this.tick = (this.tick || 0) + 1; this.renderer.shadowMap.autoUpdate = moving || this.tick % (this.thrift ? 6 : 2) === 0; this.renderer.render(this.scene, this.camera); this.lens(); }
+  render(moving) {
+    this.detail(moving); this.tick = (this.tick || 0) + 1;
+    if (this.fine && this.drawn && this.tick % 2 && this.time - (this.touched ?? -9) > 1) return; this.drawn = true; // only the light moves on a still page, so half the frames will do
+    this.renderer.shadowMap.autoUpdate = moving || this.tick % (this.thrift ? 6 : 2) === 0; this.renderer.render(this.scene, this.camera); this.lens();
+  }
 }

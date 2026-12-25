@@ -24,6 +24,7 @@ export class Source {
     this.renders = new Map();
     this.bodySize = 0;
     this.texts = new Map();     // where the words are on each original page
+    this.pitch = new Map();     // how wide the letters of each font are
   }
   destroy() { this.renders.clear(); return this.task.destroy(); }
 
@@ -71,11 +72,11 @@ export class Source {
     return { n, w: vp.width, h: vp.height, items, figs, pics, grids, marks, bars, redo, backdrop: this.lastBackdrop, chars, unreadable: chars > 0 && junk / chars > 0.15 };
   }
   pieces(page, vp, tc, ol) {
-    const styles = {}, drawn = ol && this.link(tc.items, ol);
+    const styles = {}, drawn = ol && this.link(tc.items, ol); if (ol) this.measure(ol);
     for (const f of Object.keys(tc.styles)) {
       let name = tc.styles[f].fontFamily || '', o = {};
       try { if (page.commonObjs.has(f)) { o = page.commonObjs.get(f) || {}; name += ' ' + (o.name || ''); } } catch { /* unnamed font */ }
-      styles[f] = fontStyle(name, o);
+      styles[f] = fontStyle(name, o); if (this.even(f)) { styles[f].m = true; styles[f].w = this.pitch.get(f).max / 1000; }
     }
     const items = [];
     let junk = 0, chars = 0;
@@ -100,6 +101,16 @@ export class Source {
     }
     return { items, chars, junk };
   }
+  // Program code is set in a font whose letters are all equally wide, whatever the font is called.
+  measure(ol) {
+    let font = ''; const stack = [];
+    ol.fnArray.forEach((f, i) => {
+      const a = ol.argsArray[i]; if (f === OPS.save) stack.push(font); else if (f === OPS.restore) font = stack.pop() ?? font; else if (f === OPS.setFont) font = a[0];
+      else if (f === OPS.showText) { let p = this.pitch.get(font); if (!p) this.pitch.set(font, p = { min: Infinity, max: 0, slim: false, broad: false, cjk: false }); for (const g of a[0]) { const c = g?.unicode; if (!c || !c.trim() || !(g.width > 0)) continue; p.min = Math.min(p.min, g.width); p.max = Math.max(p.max, g.width); p.slim ||= /^[fijlrtI]$/.test(c); p.broad ||= /^[mwMWGOQD]$/.test(c); p.cjk ||= /[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7af]/.test(c); } }
+    });
+  }
+  // Only told once a slim and a broad letter have been seen. Chinese and Japanese books are set in even fonts too.
+  even(font) { const p = this.pitch.get(font); return !!p && p.slim && p.broad && !p.cjk && p.max - p.min < 2; }
   // Which drawing steps printed each piece of text, and in what colour.
   link(items, ol) {
     const flat = t => t.normalize('NFKC').replace(/\s+/g, ''), shows = []; let col = '', k = 0; const stack = [];
@@ -224,6 +235,7 @@ export class Source {
     items = items.filter(it => !inFig(it));
     const body = this.bodySize;
     if (r.backdrop === 'img') for (const t of items) if (t.size > body * 0.7 && t.size < body * 1.4) t.size = body; // sizes read from a scan are rough
+    if (!this.deck) items = columns(items);
     // Notes in the margin, small and outside the column, are read after the text beside them.
     const notes = aside(items, body, r.w); if (notes.length) items = items.filter(t => !notes.includes(t));
     const sums = fractions(items, r.bars, body), out = []; items = sums.items;
@@ -286,6 +298,22 @@ const furn = it => it.str.replace(/\d+/g, '#').trim() + '@' + Math.round(it.y0 /
 const table = (page, g) => { const rows = g.rows.map(r => r.map(cell => { const lines = []; for (const t of [...cell].sort((a, b) => a.base - b.base || a.x0 - b.x0)) { const l = lines.findLast(l => Math.abs(l[0].base - t.base) < t.size * 0.45); if (l) l.push(t); else lines.push([t]); }
   const runs = []; for (const l of lines) l.sort((a, b) => a.x0 - b.x0).forEach((t, k) => { const sp = !runs.length ? '' : !k || t.x0 - l[k - 1].x1 > 0.13 * t.size ? ' ' : '', i = !!t.st.i, b = !!t.st.b, last = runs.at(-1); if (last && last.i === i && last.b === b) last.t += sp + t.str; else runs.push({ t: sp + t.str, i, b }); }); return { text: runs.map(q => q.t).join(''), runs }; })); return { type: 'table', page, text: rows.flat().map(c => c.text).join('\n'), rows }; };
 const fig = (page, r) => ({ type: 'fig', page, rect: r, aspect: (r.x1 - r.x0) / (r.y1 - r.y0) });
+
+// A line of code printed in pieces is one line. Its letters stand on a grid, so each gap is a number of spaces,
+// unless the page has columns of its own, which the text around the code never crosses.
+function columns(items) {
+  const code = items.filter(t => t.st?.m && !t.fig).sort((a, b) => a.base - b.base || a.x0 - b.x0); if (code.length < 2) return items;
+  const prose = items.filter(t => t.str?.length > 30 && !t.st.m), gone = new Set(), made = new Map();
+  for (let i = 0, last = null; i < code.length; i++) {
+    const t = code[i], a = last && (made.get(last) || last), ch = t.size * (t.st.w || 0.6);
+    if (a && Math.abs(a.base - t.base) < 1 && Math.abs(a.size - t.size) < 0.2 && t.x0 > a.x1 - 1) {
+      const n = (t.x0 - a.x1) / ch, k = Math.round(n), clear = !items.some(o => o !== last && o !== t && !o.st?.m && o.x0 < t.x0 && o.x1 > a.x1 && o.y0 < t.base - 1 && o.y1 > t.base - 1);
+      if (clear && Math.abs(n - k) < 0.12 && (k < 3 || !prose.length || prose.some(p => p.x0 < a.x1 && p.x1 > t.x0))) { made.set(last, { ...a, str: a.str + ' '.repeat(k) + t.str, x1: t.x1, y0: Math.min(a.y0, t.y0), y1: Math.max(a.y1, t.y1) }); gone.add(t); continue; }
+    }
+    last = t;
+  }
+  return items.filter(t => !gone.has(t)).map(t => made.get(t) || t);
+}
 
 function aside(items, body, W) {
   const main = items.filter(t => Math.abs(t.size - body) < body * 0.08 && t.str.length > 12), at = (l, q) => [...l].sort((a, b) => a - b)[Math.floor(l.length * q)]; if (main.length < 8) return [];
@@ -381,6 +409,7 @@ function paragraphs(items, body, page) {
   // The right edge of the column is where its own words end: small ones may stick out of a line.
   const X0 = Math.min(...lines.map(l => l.x0)), X1 = Math.max(...lines.map(l => Math.max(...l.items.filter(t => t.size > l.size * 0.87).map(t => t.x1)))), W = X1 - X0;
   const lead = median(lines.slice(1).map((l, i) => (l.base - lines[i].base) / l.size).filter(v => v > 0.8 && v < 2.2)) || 1.25;
+  const drop = median(lines.slice(1).map((l, i) => l.mono && lines[i].mono ? (l.base - lines[i].base) / l.size : 0).filter(v => v > 0.8 && v < 2.2)) || lead; // from one line of code to the next
   const leftEdge = median(lines.map(l => Math.round(l.x0)));
   const wide = lines.length >= 3;
   // A list of references: the first line of each entry stands out to the left, and the line above an inset one is full.
@@ -421,7 +450,7 @@ function paragraphs(items, body, page) {
       cur.lines.push(l);
     } else {
       cur = { type: 'p', page, runs: l.runs, lines: [l], tight, size: l.size };
-      if (l.mono) { cur.type = 'code'; cur.indent = (l.x0 - X0) / l.size; }
+      if (l.mono) { cur.type = 'code'; cur.indent = (l.x0 - X0) / l.size * 0.6 / (l.items[0].st.w || 0.6); cur.blank = !!pl?.mono && (l.base - pl.base) / l.size > drop * 1.6; }
       else if (mark) { cur.type = 'li'; cur.mark = mark[1]; l.runs[0].t = l.runs[0].t.slice(mark[0].length); if (!l.runs[0].t && l.runs.length > 1) l.runs.shift(); }
       else if (headingish(l)) cur.type = 'h';
       out.push(cur);

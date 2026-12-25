@@ -293,6 +293,21 @@ const tests = {
     await ready(p); const n = () => p.evaluate(() => __reader.stage.renderer.info.memory.textures), swap = async (f, k) => { await p.setInputFiles('#file', f); await p.waitForFunction(isDoc, k); await p.waitForTimeout(300); await ready(p); await p.waitForTimeout(4400); };
     const theme = async t => { await p.evaluate(t => __reader.setTheme(t), t); await p.waitForFunction(t => __reader.s.theme === t, t); await ready(p); }; await theme('dark'); await theme('light'); await swap('test/typed.pdf', 5); await swap('public/sample.pdf', 12); const was = await n(); await swap('test/typed.pdf', 5); await theme('dark'); await theme('light'); await swap('public/sample.pdf', 12); const now = await n(); ok(now <= was + 1, `${was} textures, then ${now}`);
   },
+  async 'code in a font nobody has heard of is set as code, with its columns, and columns of text stay apart'(p, ok) {
+    await ready(p); await p.setInputFiles('#file', 'test/listing.pdf'); await p.waitForFunction(isDoc, 2); await p.waitForFunction(settled, null, { timeout: 25000 });
+    const l = await p.evaluate(async () => { const src = __reader.s.doc.src; return [await src.blocks(1), await src.blocks(2)].map(q => q.map(b => ({ t: b.type, s: b.text, i: Math.round((b.indent || 0) / 0.6), gap: !!b.blank }))); }), code = q => q.filter(b => b.t === 'code'), [one, two] = l;
+    ok(code(one).map(b => b.s).join('|') === '$ list --all files|a1 main.c       Maria     int main() {|a1 main.c       Maria         int i = 0;|b7 window.c     Tom           while (i < 9) {|b7 window.c     Tom               draw(i);|4 lines listed', 'rows: ' + JSON.stringify(code(one)));
+    ok(code(one).map(b => +b.gap).join('') === '000001', 'the empty line is kept'); ok(one.filter(b => b.t === 'p').length === 2, 'the text around it is text');
+    ok(code(two).map(b => b.s).join('|') === 'left = 1|if left:|go(left)|right = 2|if right:|go(right)', 'two columns: ' + JSON.stringify(two)); ok(code(two)[2].i - code(two)[1].i === 4, 'indented by four');
+  },
+  async 'a page at rest is drawn as sharp as the screen allows, and a turning one is not'(p, ok) {
+    await ready(p); await p.setViewportSize({ width: 390, height: 844 }); await ready(p);
+    const l = await p.evaluate(async () => { const s = __reader.stage, r = s.renderer, wait = ms => new Promise(q => setTimeout(q, ms)), out = {}; Object.defineProperty(window, 'devicePixelRatio', { value: 3, configurable: true }); s.maxDpr = s.dpr = 1.75; s.pace = () => {}; s.render = s.detail; s.resize();
+      const at = () => r.getPixelRatio(); await wait(400); out.room = at(); __reader.setFocus(true); await wait(4500); out.rest = at(); __reader.go(1); await wait(250); out.turn = at(); await wait(5000); out.after = at();
+      // A slow machine gives up the extra detail first. One held at 30 frames, whatever is drawn, gets its detail back.
+      delete s.pace; const run = ms => { for (let i = 0; i < 90; i++) s.pace(ms); }; s.detail(false); run(33); out.plain = s.plain; const had = s.dpr; for (let i = 0; i < 12; i++) { s.fine = false; run(33); } out.held = [had, s.dpr, s.plain]; return out; });
+    ok(l.room === 1.75 && l.turn === 1.75, 'moving: ' + JSON.stringify(l)); ok(l.rest === 3 && l.after === 3, 'at rest: ' + JSON.stringify(l)); ok(l.plain === true && l.held.join() === '1.75,1.75,false', 'slow: ' + JSON.stringify(l));
+  },
   async 'the space bar opens the Paper menu instead of turning the page'(p, ok) {
     await ready(p); await p.focus('#type summary'); await p.keyboard.press('Space'); await p.waitForTimeout(1200); ok(await at(p) === 0, 'page stayed'); ok(await p.evaluate(() => document.getElementById('type').open), 'menu open');
   },
