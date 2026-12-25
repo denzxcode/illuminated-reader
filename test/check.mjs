@@ -2,7 +2,9 @@
 // End-to-end checks in headless Edge. Scenarios run side by side in separate pages.
 import { chromium } from 'playwright-core';
 const url = process.env.URL || 'http://localhost:5199/', only = process.argv[2];
-const b = await chromium.launch({ channel: 'msedge', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] });
+// Without Edge or a graphics card: CHROMIUM=/path/to/chromium npm test. The scene is then drawn by the processor, so only now and then.
+const soft = process.env.CHROMIUM, b = await chromium.launch(soft ? { executablePath: soft, headless: true, args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--ignore-gpu-blocklist'] } : { channel: 'msedge', headless: true, args: ['--use-angle=d3d11', '--enable-gpu', '--ignore-gpu-blocklist'] });
+const seldom = () => { const t = setInterval(() => { const s = window.__reader?.stage; if (!s) return; clearInterval(t); const draw = s.render.bind(s); let last = -1e9; s.render = m => { if (performance.now() - last < 1500) return; draw(m); last = performance.now(); }; }, 5); };
 const settled = () => window.__reader?.s && !__reader.s.copying && __reader.s.spread >= 0 && !__reader.book.busy && __reader.s.pending === 0 && !__reader.app.loading;
 const slow = () => { window.__lag = 450; const s = __reader.s.doc.src, f = s.blocks.bind(s); s.blocks = async n => { await new Promise(r => setTimeout(r, window.__lag)); return f(n); }; };
 const isDoc = n => window.__reader?.s?.doc.src.numPages === n;
@@ -274,6 +276,23 @@ const tests = {
     await p.addInitScript(() => { const t = setInterval(() => { const s = window.__reader?.s; if (!s || s.doc.src.held) return; s.doc.src.held = true; clearInterval(t); const f = s.doc.src.blocks.bind(s.doc.src), stop = s.doc.rec.place?.pg || 99; s.doc.src.blocks = async n => { if (n > stop) await new Promise(r => setTimeout(r, 6000)); return f(n); }; }, 2); });
     await p.goto(url); await p.waitForFunction(i => window.__reader?.s?.spread === Math.ceil(i / 2) && __reader.app.readyFace(i), i, { timeout: 20000 }); await p.waitForTimeout(600); const r = await p.evaluate(i => [__reader.s.copying, !!__reader.app.readyFace(i).over], i); ok(r[0], 'the rest is still being set'); ok(r[1], 'the sign is there already');
   },
+  async 'no page is left on the table when one book makes way for another'(p, ok) {
+    // At every moment the left-hand page lies on the inside of the cover, however far that is open.
+    const watch = () => p.evaluate(() => { const { book } = __reader; window.__off = 0; window.__seen = 0; const f = book.update; book.update = function (dt) { f.call(this, dt); if (this.open >= 1 || !this.leftPage.group.visible) return; window.__seen++; this.group.updateMatrixWorld(true);
+      const a = this.leftPage.pos.array, i = a.length / 3 - 1, v = this.group.position.clone().fromArray(a, i * 3).applyMatrix4(this.leftPage.group.matrixWorld); this.left.worldToLocal(v); window.__off = Math.max(window.__off, Math.abs(v.y), 1 - v.x); }; });
+    await ready(p); await p.evaluate(() => __reader.goTo(7)); await p.waitForTimeout(500); await ready(p); await p.waitForTimeout(1200); await watch();
+    await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForFunction(isDoc, 20); await p.waitForTimeout(500); await ready(p); let [off, seen] = await p.evaluate(() => [window.__off, window.__seen]); ok(seen > 5, 'watched the old book close'); ok(off < 0.45, `the old page stays in the cover, but it was ${off.toFixed(2)} away`);
+    await p.evaluate(() => __reader.goTo(9)); await p.waitForTimeout(500); await ready(p); await p.setInputFiles('#file', 'public/sample.pdf'); await p.waitForFunction(isDoc, 12); await p.waitForTimeout(500); await ready(p);
+    await p.evaluate(() => { __off = __seen = 0; }); await p.setInputFiles('#file', 'test/layouts.pdf'); await p.waitForFunction(isDoc, 20); await p.waitForTimeout(500); await ready(p); [off, seen] = await p.evaluate(() => [window.__off, window.__seen]); ok(seen > 5, 'watched the first book open again at its place'); ok(off < 0.45, `its left page opens with the cover, but it was ${off.toFixed(2)} away`);
+  },
+  async 'the stack of pages is closed on its bound side'(p, ok) {
+    await ready(p); const tall = () => p.evaluate(() => { const g = __reader.book.blocks[0].geometry, a = g.attributes.position.array, ix = g.index.array; let lo = 9, hi = 0, z0 = 9, z1 = -9; for (let i = 0; i < ix.length; i += 3) { const t = [0, 1, 2].map(k => ix[i + k] * 3); if (!t.every(q => Math.abs(a[q]) < 1e-6) || new Set(t.map(q => a[q + 1])).size < 2) continue; for (const q of t) { lo = Math.min(lo, a[q + 1]); hi = Math.max(hi, a[q + 1]); z0 = Math.min(z0, a[q + 2]); z1 = Math.max(z1, a[q + 2]); } } return [hi - lo, z1 - z0]; });
+    for (const i of [0, 2, 7, 14]) { await p.evaluate(i => __reader.goTo(i), i); await p.waitForTimeout(400); await ready(p); await p.waitForTimeout(900); const [h, l] = await tall(); ok(h > 0.1 && l > 2.8, `page ${i + 1}: ${h.toFixed(2)} high, ${l.toFixed(2)} long`); }
+  },
+  async 'changing books and paper does not use more and more memory'(p, ok) {
+    await ready(p); const n = () => p.evaluate(() => __reader.stage.renderer.info.memory.textures), swap = async (f, k) => { await p.setInputFiles('#file', f); await p.waitForFunction(isDoc, k); await p.waitForTimeout(300); await ready(p); await p.waitForTimeout(4400); };
+    const theme = async t => { await p.evaluate(t => __reader.setTheme(t), t); await p.waitForFunction(t => __reader.s.theme === t, t); await ready(p); }; await theme('dark'); await theme('light'); await swap('test/typed.pdf', 5); await swap('public/sample.pdf', 12); const was = await n(); await swap('test/typed.pdf', 5); await theme('dark'); await theme('light'); await swap('public/sample.pdf', 12); const now = await n(); ok(now <= was + 1, `${was} textures, then ${now}`);
+  },
   async 'the space bar opens the Paper menu instead of turning the page'(p, ok) {
     await ready(p); await p.focus('#type summary'); await p.keyboard.press('Space'); await p.waitForTimeout(1200); ok(await at(p) === 0, 'page stayed'); ok(await p.evaluate(() => document.getElementById('type').open), 'menu open');
   },
@@ -281,7 +300,8 @@ const tests = {
 let bad = 0; const todo = Object.entries(tests).filter(([n]) => !only || only.split('|').some(o => n.includes(o))), t0 = Date.now();
 async function run([name, f]) {
   const p = await (await b.newContext({ viewport: { width: 700, height: 440 }, colorScheme: 'light' })).newPage(), errs = [], fails = [], t = Date.now();
-  p.setDefaultTimeout(30000); p.on('console', m => ['error', 'warning'].includes(m.type()) && errs.push(m.text().slice(0, 200))); p.on('pageerror', e => errs.push(String(e)));
+  if (soft) await p.addInitScript(seldom);
+  p.setDefaultTimeout(30000); p.on('console', m => ['error', 'warning'].includes(m.type()) && !(soft && /GPU stall|parallel_shader/.test(m.text())) && errs.push(m.text().slice(0, 200))); p.on('pageerror', e => errs.push(String(e)));
   try { await p.goto(url); await f(p, (v, m) => v || fails.push(m)); } catch (e) { fails.push(String(e.message).split('\n')[0] + ' at ' + (String(e.stack).match(/check\.mjs:(\d+:\d+)/g) || []).join(' < ')); }
   const odd = errs.filter(e => !p.expected?.test(e)); if (odd.length) fails.push('console: ' + odd.join(' | ')); if (fails.length) bad++; console.log(fails.length ? 'FAIL' : 'pass', name, `(${((Date.now() - t) / 1000).toFixed(0)}s)`, fails.length ? '-> ' + fails.join('; ') : ''); await p.context().close();
 }

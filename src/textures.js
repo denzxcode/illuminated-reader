@@ -69,10 +69,11 @@ export function makeBaker(renderer) {
       for (const k of ['normal', 'paper:sheet', 'paper:height', ...['cloth', 'boards'].flatMap(n => ['colour', 'orm', 'height'].map(o => n + ':' + o))]) { const m = new THREE.Mesh(geo, material(k)); m.frustumCulled = false; all.add(m); }
       renderer.setRenderTarget(rt); const done = renderer.compileAsync(all, cam); renderer.setRenderTarget(null); await done; rt.dispose();
     },
-    normals(name, w, h, o = {}) { const tall = run(name + ':height', w, h, { ...o, float: true }), n = run('normal', w, h, { ...o, tool: tall.texture }).texture; tall.dispose(); return n; },
+    normals(name, w, h, o = {}) { const tall = run(name + ':height', w, h, { ...o, float: true }), n = run('normal', w, h, { ...o, tool: tall.texture }); tall.dispose(); return n; },
     surface(name, w, h, o = {}) {
-      const orm = run(name + ':orm', w >> 1, h >> 1, o).texture;
-      return { map: run(name + ':colour', w, h, { ...o, srgb: true }).texture, normalMap: this.normals(name, w, h, o), roughnessMap: orm, metalnessMap: orm };
+      const orm = run(name + ':orm', w >> 1, h >> 1, o), map = run(name + ':colour', w, h, { ...o, srgb: true }), normal = this.normals(name, w, h, o);
+      // Only disposing the targets themselves gives their memory back; disposing their textures does nothing.
+      return { maps: { map: map.texture, normalMap: normal.texture, roughnessMap: orm.texture, metalnessMap: orm.texture }, dispose() { for (const t of [orm, map, normal]) t.dispose(); } };
     },
     // Reads a sheet of paper back to a 2D canvas, ready to be printed on.
     sheet(w, h, seed, dark) {

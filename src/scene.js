@@ -47,7 +47,7 @@ export class Stage {
   }
   setTheme(theme) {
     const d = theme === 'dark', q = this.room = ROOM[theme]; this.theme = theme;
-    this.desks[theme] ??= this.baker.surface('boards', 2560, 2560, { depth: 1.5, seed: 3, dark: d, wrap: THREE.MirroredRepeatWrapping });
+    this.desks[theme] ??= this.baker.surface('boards', 2560, 2560, { depth: 1.5, seed: 3, dark: d, wrap: THREE.MirroredRepeatWrapping }).maps;
     this.gobos[theme] ??= canvasTexture(gobo(d ? 'lamp' : 'window'), 1, false);
     const { map, normalMap, roughnessMap } = this.desks[theme], fresh = !this.deskMat.map; Object.assign(this.deskMat, { map, normalMap, roughnessMap, roughness: 1 }); if (fresh) this.deskMat.needsUpdate = true;
     this.key.map = this.gobos[theme]; this.key.color.set(q.sun); this.key.decay = q.fade; this.hemi.color.set(q.sky); this.hemi.groundColor.set(q.floor);

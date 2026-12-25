@@ -24,7 +24,7 @@ const cache = new Map(), ready = new Map(), sheets = {};
 const bodyCount = () => mode === 'original' ? doc.src.numPages : doc.set.leaves.length - (doc.copying ? 1 : 0);
 const total = () => { const n = bodyCount() + 2; return n % 2 ? n : n + 1; };      // the last leaf is always a right-hand page
 const lastSpread = () => mode === 'book' && doc.copying ? Math.floor(Math.max(0, bodyCount()) / 2) : (total() - 1) / 2;
-const progress = () => spread <= 0 ? 0 : spread / Math.max(1, mode === 'book' && doc.copying ? Math.max(lastSpread(), doc.src.numPages * 0.7) : lastSpread());
+const progress = (s = spread) => s <= 0 ? 0 : s / Math.max(1, mode === 'book' && doc.copying ? Math.max(lastSpread(), doc.src.numPages * 0.7) : lastSpread());
 const paper = t => sheets[t] ??= [0, 1, 2].map(k => stage.baker.sheet(PW, PH, k * 3 + 2, t === 'dark'));
 const blank = t => paper(t).face ??= { map: canvasTexture(paper(t)[2], stage.baker.aniso) };
 
@@ -100,7 +100,7 @@ function hold(dir, peek) {
 }
 async function showStill(s) {
   const [l, r] = await Promise.all([s > 0 ? safe(2 * s - 1) : null, safe(2 * s)]);
-  book.setSpread(l, r); book.progress = s <= 0 ? 0 : progress();
+  book.setSpread(l, r); book.progress = progress(s); // the book may still be closed, so its own spread is not known yet
 }
 const aim = () => { stage.readX = stage.narrow ? (side ? W / 2 : -W / 2) : 0; };
 
