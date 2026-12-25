@@ -33,7 +33,7 @@ class Leaf {
     const flying = t > 0 && t < 1, arc = Math.sin(Math.PI * t);
     for (let j = 0; j <= M; j++) {
       const v = j / M, z = (v - 0.5) * H, tv = clamp(t + (flying ? 0.065 * (0.55 - Math.abs(v - row)) * arc : 0));
-      let x = 0, y = b.root + eps;
+      let x = 0, y = (t === 1 ? b.rootL : b.root) + eps;
       p[k++] = 0; p[k++] = y; p[k++] = z;
       for (let i = 1; i <= N; i++) {
         const u = (S[i] + S[i - 1]) / 2 / W, off = L * (lead * (1 - u) + (1 - lead) * u);
@@ -64,7 +64,7 @@ export class Book {
     this.open = 0; this.openTarget = 0; this.progress = 0; this.TL = 0; this.TR = THICK; this.flights = []; this.speed = 1 / 1.25; this.mateOf = () => null;
     this.u = { uThrough: { value: 0 }, uPaper: { value: 0.85 }, uInk: { value: 0.5 }, uGutter: { value: 0.3 }, uSun: { value: new THREE.Vector3(0, 1, 0) }, uSunCol: { value: new THREE.Color() } };
     const dot = v => { const t = new THREE.DataTexture(new Uint8Array(v), 1, 1); t.needsUpdate = true; return t; }; this.clear = dot([0, 0, 0, 0]); this.blank = { map: dot([235, 235, 230, 255]) };
-    this.tooth = baker.normals('paper', 1024, 1024, { depth: 1.5, wrap: THREE.RepeatWrapping }); this.tooth.repeat.set(2, 2.78);
+    this.tooth = baker.normals('paper', 1024, 1024, { depth: 1.5, wrap: THREE.RepeatWrapping }).texture; this.tooth.repeat.set(2, 2.78);
     const cloth = () => new THREE.MeshStandardMaterial({ envMapIntensity: 0.9, roughness: 1, metalness: 1 }); this.back = cloth(); this.cover = cloth(); this.spineMat = cloth(); 
     this.build(); this.update(0);
   }
@@ -100,10 +100,11 @@ export class Book {
     const rr = (w, h, r) => { const s = new THREE.Shape(), y = h / 2; s.moveTo(0, -y); s.lineTo(w - r, -y); s.quadraticCurveTo(w, -y, w, -y + r); s.lineTo(w, y - r); s.quadraticCurveTo(w, y, w - r, y); s.lineTo(0, y); s.closePath(); return s; };
     const board = outer => {
       const b = 0.013, geo = new THREE.ExtrudeGeometry(rr(WB - b, HB - 2 * b, 0.02), { depth: BT - 2 * b, bevelSize: b, bevelThickness: b, bevelSegments: 4, curveSegments: 5 }).rotateX(-Math.PI / 2).translate(0, b, 0);
-      const p = geo.attributes.position, uv = geo.attributes.uv; for (let i = 0; i < p.count; i++) uv.setXY(i, clamp((p.getX(i) + p.getY(i) * 0.7) / WB, 0, 1.05), 0.5 - (p.getZ(i) + p.getY(i) * 0.7) / HB);
+      const p = geo.attributes.position, uv = geo.attributes.uv; for (let i = 0; i < p.count; i++) { const e = BT - p.getY(i), x = p.getX(i), z = p.getZ(i); uv.setXY(i, (x < WB / 2 ? x + e : x - e) / WB, 0.5 - (z - Math.sign(z) * e) / HB); } // the cloth is folded over the edges, so it never runs off its texture
       const m = new THREE.Mesh(geo, outer); m.castShadow = m.receiveShadow = true; return m;
     };
     this.right = new THREE.Group(); this.left = new THREE.Group(); g.add(this.right, this.left);
+    this.turned = new THREE.Group(); g.add(this.turned); // every page left of the gutter, which closes along with the cover
     this.right.add(board(this.back)); this.left.add(board(this.cover));
     this.endMat = new THREE.MeshStandardMaterial({ roughness: 0.95, normalMap: this.tooth, normalScale: new THREE.Vector2(0.3, 0.3) });
     const paste = up => { const g = new THREE.PlaneGeometry(W, H - 0.01).rotateX(up ? -Math.PI / 2 : Math.PI / 2); if (!up) { const u = g.attributes.uv; for (let i = 0; i < u.count; i++) u.setXY(i, 1 - u.getX(i), 1 - u.getY(i)); } const m = new THREE.Mesh(g, this.endMat); m.position.set(W / 2 + 0.01, up ? BT + 0.002 : -0.002, 0); m.receiveShadow = true; return m; };
@@ -113,10 +114,10 @@ export class Book {
     this.SU = 14; this.SV = 90; const sg = new THREE.PlaneGeometry(1, 1, this.SU, this.SV); this.spine = new THREE.Mesh(sg, this.spineMat); this.spine.castShadow = this.spine.receiveShadow = true; this.spine.frustumCulled = false; g.add(this.spine); this.lining = new THREE.Mesh(sg, new THREE.MeshStandardMaterial({ roughness: 0.95, side: THREE.BackSide })); this.lining.frustumCulled = false; this.lining.receiveShadow = true; g.add(this.lining);
 
     const em = this.edgeMat = new THREE.MeshStandardMaterial({ bumpScale: 0.5, roughness: 0.92, side: THREE.DoubleSide });
-    this.blocks = [1, -1].map(() => { const geo = new THREE.BufferGeometry(); const m = new THREE.Mesh(geo, em); m.frustumCulled = false; m.castShadow = m.receiveShadow = true; g.add(m); return m; }); this.initBlocks();
+    this.blocks = [1, -1].map(d => { const geo = new THREE.BufferGeometry(); const m = new THREE.Mesh(geo, em); m.frustumCulled = false; m.castShadow = m.receiveShadow = true; (d > 0 ? g : this.turned).add(m); return m; }); this.initBlocks();
 
-    this.under = [0, 1].map(s => [0, 1, 2].map(k => { const l = this.leaf(rim); l[s ? 'front' : 'back'].visible = false; l.group.position.set((s ? -1 : 1) * [0.004, 0.008, -0.004][k], 0, [0.003, -0.004, 0.002][k]); l.group.rotation.y = [0.001, -0.0014, 0.001][k]; l.front.castShadow = false; g.add(l.group); return l; }));
-    this.rightPage = this.leaf(); this.leftPage = this.leaf(); g.add(this.rightPage.group, this.leftPage.group);
+    this.under = [0, 1].map(s => [0, 1, 2].map(k => { const l = this.leaf(rim); l[s ? 'front' : 'back'].visible = false; l.group.position.set((s ? -1 : 1) * [0.004, 0.008, -0.004][k], 0, [0.003, -0.004, 0.002][k]); l.group.rotation.y = [0.001, -0.0014, 0.001][k]; l.front.castShadow = false; (s ? this.turned : g).add(l.group); return l; }));
+    this.rightPage = this.leaf(); this.leftPage = this.leaf(); g.add(this.rightPage.group); this.turned.add(this.leftPage.group);
     this.rightPage.back.visible = false; this.leftPage.front.visible = false; this.rightPage.front.castShadow = false; this.leftPage.back.castShadow = false;
     this.pool = Array.from({ length: 4 }, () => { const l = this.leaf(); l.group.visible = false; g.add(l.group); return l; });
 
@@ -136,42 +137,44 @@ export class Book {
 
   // Everything that differs between the white and the black book.
   setTheme(theme, blank, end) {
-    const d = theme === 'dark', k = this.skins[theme] ??= (() => { const e = canvasTexture(pageEdges(d), this.baker.aniso); e.wrapS = e.wrapT = THREE.RepeatWrapping; return { back: this.baker.surface('cloth', 1024, 1440, { depth: 2.2, seed: 4, dark: d }), edge: e, end: canvasTexture(endpaper(d, end), this.baker.aniso) }; })();
+    const d = theme === 'dark', k = this.skins[theme] ??= (() => { const e = canvasTexture(pageEdges(d), this.baker.aniso); e.wrapS = e.wrapT = THREE.RepeatWrapping; return { back: this.baker.surface('cloth', 1024, 1440, { depth: 2.2, seed: 4, dark: d }).maps, edge: e, end: canvasTexture(endpaper(d, end), this.baker.aniso) }; })();
     this.theme = theme; for (const l of [this.rightPage, this.leftPage, ...this.pool, ...this.under.flat()]) for (const m of [l.front, l.back]) if (!m.face || m.face === this.blank) { m.face = blank; m.material.map = blank.map; } this.blank = blank;
     Object.assign(this.back, k.back); this.edgeMat.map = this.edgeMat.bumpMap = this.edgeMat.emissiveMap = k.edge; this.edgeMat.emissive.setScalar(d ? 0.12 : 0.2); this.lining.material.color.set(d ? 0x1c1c1c : 0xcfccc6); this.endMat.map = k.end; this.ribbon.material.color.set(d ? 0xbdbab3 : 0x2b2a29); for (const m of [this.back, this.edgeMat, this.endMat]) m.needsUpdate = true;
     this.u.uThrough.value = d ? 0 : 0.055; this.u.uPaper.value = d ? 0.01 : 0.83; this.u.uInk.value = d ? -0.25 : 0.7; this.u.uGutter.value = d ? 0.72 : 0.5; for (const s of this.shade) s.material.userData.k = d ? 1 : 0.62; this.settled = false; this.bind();
   }
   setTitle(title, author, art) { this.title = title; this.author = author; this.art = art; this.bind(); }
   bind() { // presses the title and drawing into the cloth
-    const d = this.theme === 'dark', put = (m, die, w, h, cells) => { const tool = canvasTexture(die, 4, false), s = this.baker.surface('cloth', w, h, { depth: 2.2, seed: 4, dark: d, tool, cells }); if (m.userData.own) for (const k of ['map', 'normalMap', 'roughnessMap']) m[k]?.dispose(); m.userData.own = true; Object.assign(m, s); m.needsUpdate = true; tool.dispose(); };
+    const d = this.theme === 'dark', put = (m, die, w, h, cells) => { const tool = canvasTexture(die, 4, false), s = this.baker.surface('cloth', w, h, { depth: 2.2, seed: 4, dark: d, tool, cells }); m.userData.own?.dispose(); m.userData.own = s; Object.assign(m, s.maps); m.needsUpdate = true; tool.dispose(); };
     put(this.cover, dieCover(this.title, this.author, this.art), 1024, 1440); put(this.spineMat, dieSpine(this.title), 256, 1440, [30, 208]);
   }
 
   initBlocks() {
     this.BL = 7; this.BZ = 14; this.jit = Array.from({ length: (this.BL + 1) * (this.BZ + 1) }, (_, i) => rng(i + 1)());
     for (const m of this.blocks) {
-      const nF = (this.BL + 1) * (this.BZ + 1), nS = (N + 1) * 2, total = nF + nS * 2 + nS, ix = [];
+      const nF = (this.BL + 1) * (this.BZ + 1), nS = (N + 1) * 2, nW = (this.BZ + 1) * 2, total = nF + nS * 2 + nS + nW, ix = [];
       for (let l = 0; l < this.BL; l++) for (let z = 0; z < this.BZ; z++) { const a = l * (this.BZ + 1) + z, b = a + 1, c = a + this.BZ + 1; ix.push(a, b, c, b, c + 1, c); }
       for (let s = 0; s < 3; s++) for (let i = 0; i < N; i++) { const a = nF + s * nS + i * 2; ix.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
+      for (let z = 0; z < this.BZ; z++) { const a = nF + nS * 3 + z * 2; ix.push(a, a + 1, a + 2, a + 1, a + 3, a + 2); }
       m.geometry.setAttribute('position', new THREE.BufferAttribute(new Float32Array(total * 3), 3)); m.geometry.setAttribute('uv', new THREE.BufferAttribute(new Float32Array(total * 2), 2)); m.geometry.setIndex(ix);
     }
   }
-  shapeBlock(m, th, T, dir) {
+  shapeBlock(m, th, T, dir, root, o) {
     m.visible = T > 0.012; if (!m.visible) return;
-    const p = m.geometry.attributes.position.array, uv = m.geometry.attributes.uv.array; let k = 0, q = 0; const z0 = H / 2 - 0.004, top = [[0, this.root - 0.012]];
+    const p = m.geometry.attributes.position.array, uv = m.geometry.attributes.uv.array; let k = 0, q = 0; const z0 = H / 2 - 0.004, top = [[0, root - 0.012]];
     for (let i = 1; i <= N; i++) { const ds = (S[i] - S[i - 1]) * 0.991, [x, y] = top[i - 1]; top.push([x + Math.cos(th[i]) * ds, y + Math.sin(th[i]) * ds]); }
     const v = (x, y, z, a, b) => { p[k++] = x * dir; p[k++] = y; p[k++] = z; uv[q++] = a; uv[q++] = b; };
-    const [ex, ey] = top[N], base = BT + 0.004;
+    const [ex, ey] = top[N], base = BT + 0.004, foot = x => x < 0.088 ? base - 0.056 * o : base; // by the gutter there is no board underneath, so the pages reach down to the spine
     for (let l = 0; l <= this.BL; l++) for (let z = 0; z <= this.BZ; z++) { const f = l / this.BL, zz = (z / this.BZ * 2 - 1) * z0; v(ex + f * T * 0.05 + (this.jit[l * (this.BZ + 1) + z] - 0.5) * 0.004, lerp(ey, base, f), zz, zz * 0.7, f * T * 2.6); }
-    for (const s of [-1, 1]) for (let i = 0; i <= N; i++) { const [x, y] = top[i]; v(x, y, s * z0, x * 0.7, 0); v(x + (x / W) * T * 0.05, base, s * z0, x * 0.7, T * 2.6); }
+    for (const s of [-1, 1]) for (let i = 0; i <= N; i++) { const [x, y] = top[i]; v(x, y, s * z0, x * 0.7, 0); v(x + (x / W) * T * 0.05, foot(x), s * z0, x * 0.7, T * 2.6); }
     for (let i = 0; i <= N; i++) { const [x, y] = top[i]; v(x, y, -z0, x, 0); v(x, y, z0, x, 0.001); }
+    for (let z = 0; z <= this.BZ; z++) { const zz = (z / this.BZ * 2 - 1) * z0; v(0, top[0][1], zz, zz * 0.7, 0); v(0, foot(0), zz, zz * 0.7, (top[0][1] - foot(0)) * 2.6); } // the bound side, seen when the book lies open near its start or end
     for (const a of ['position', 'uv']) m.geometry.attributes[a].needsUpdate = true; m.geometry.computeVertexNormals();
   }
 
   // Resting slope of each side: steep out of the gutter, a soft crown, then flat.
-  rest(T, o) {
-    const th = new Float32Array(N + 1), hump = 0.055 * o; let y = this.root;
-    const h = u => lerp(this.root, BT + T, 1 - Math.exp(-u * 11)) + hump * (1 - Math.exp(-u * 11)) * Math.exp(-u * 3.4) * 1.5;
+  rest(T, o, root) {
+    const th = new Float32Array(N + 1), hump = 0.055 * o; let y = root;
+    const h = u => lerp(root, BT + T, 1 - Math.exp(-u * 11)) + hump * (1 - Math.exp(-u * 11)) * Math.exp(-u * 3.4) * 1.5;
     for (let i = 1; i <= N; i++) { const ds = S[i] - S[i - 1], dy = clamp(h(S[i] / W) - y, -0.94 * ds, 0.94 * ds); th[i] = Math.asin(dy / ds); y += dy; }
     return th;
   }
@@ -203,20 +206,22 @@ export class Book {
     const tl = this.progress <= 0 ? 0 : THICK * (0.28 + 0.44 * this.progress); const T0 = this.TL;
     // Before the first left-hand page has landed, its stack rises only beneath the falling leaf.
     if (!this.leftFace) this.TL = this.flights.length ? THICK * 0.28 * smooth(clamp((this.flights[0].t - 0.72) / 0.28)) : 0;
+    else if (this.open === 0) this.TL = tl; // out of sight, so it need not settle
     else { this.TL = damp(this.TL, tl, 4, dt); if (Math.abs(this.TL - tl) < 0.0004) this.TL = tl; }
     this.moving = this.TL !== T0 || this.open !== this.openTarget || this.flights.length > 0; if (!this.moving && this.settled) return; this.settled = !this.moving; this.TR = THICK - this.TL;
     this.root = BT + lerp(this.TR, 0.4 * Math.min(this.TL, this.TR) + 0.8 * Math.abs(this.TR - this.TL), o);
-    this.thR = this.rest(this.TR, o); this.thL = this.rest(this.TL, o);
+    this.rootL = lerp(BT + this.TL, this.root, o); this.thR = this.rest(this.TR, o, this.root); this.thL = this.rest(this.TL, o, this.rootL);
 
     // Cover: right board slides out as the spine lays flat beneath the gutter.
     const xr = lerp(-0.05, 0.09, o), a = lerp(Math.PI / 2, Math.PI, o), Ls = lerp(THICK + 0.035, 0.18, o);
     this.right.position.set(xr, 0, 0); const px = xr + Math.cos(a) * Ls, py = BT + Math.sin(a) * Ls; this.left.position.set(px, py, 0); this.left.rotation.z = smooth(clamp(this.open * 1.04)) * Math.PI;
+    { const t = this.left.rotation.z, k = lerp(0.05, -0.09, o), g = -0.035 * (1 - o), c = Math.cos(t), s = Math.sin(t); this.turned.rotation.z = t - Math.PI; this.turned.position.set(px + c * k - s * g - s * BT, py + s * k + c * g + c * BT, 0); } // lies on the inside of the cover
     this.shade[0].position.x = xr + WB / 2; this.shade[1].position.x = px - WB / 2; this.shade[0].material.opacity = this.shade[0].material.userData.k ?? 0.6; this.shade[1].material.opacity = this.shade[0].material.opacity * clamp(o * 3 - 2); this.shade[1].visible = o > 0.67;
     { const p = this.spine.geometry.attributes.position, A = [xr + 0.03, 0.012], la = this.left.rotation.z, B = [px + Math.cos(la) * 0.03 - Math.sin(la) * (BT - 0.012), py + Math.sin(la) * 0.03 + Math.cos(la) * (BT - 0.012)], dx = B[0] - A[0], dy = B[1] - A[1], l = Math.hypot(dx, dy) || 1, bulge = lerp(0.055, 0.0, o);
       for (let j = 0; j <= this.SV; j++) { const v = j / this.SV; for (let i = 0; i <= this.SU; i++) { const u = i / this.SU, s = Math.sin(Math.PI * u), k = bulge * Math.sqrt(s); p.setXYZ(j * (this.SU + 1) + i, A[0] + dx * u - dy / l * k, Math.max(0.006, A[1] + dy * u + dx / l * k), (v - 0.5) * (HB - 0.02)); } }
       p.needsUpdate = true; this.spine.geometry.computeVertexNormals(); }
 
-    this.shapeBlock(this.blocks[0], this.thR, this.TR, 1); this.shapeBlock(this.blocks[1], this.thL, this.TL, -1);
+    this.shapeBlock(this.blocks[0], this.thR, this.TR, 1, this.root, o); this.shapeBlock(this.blocks[1], this.thL, this.TL, -1, this.rootL, o);
     this.under.forEach((set, s) => set.forEach((l, k) => { l.group.visible = (s ? this.leftFace && this.TL : this.TR) > 0.03; if (l.group.visible) l.shape(this, s, 1, -0.0035 * (k + 1)); }));
     this.rightPage.shape(this, 0); this.leftPage.group.visible = !!this.leftFace; if (this.leftFace) this.leftPage.shape(this, 1);
     const F = this.flights, n = F.length;
